@@ -1,0 +1,292 @@
+#include "XvFile.h"
+#include "XvMedia/XvSource.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <optional>
+#include <string_view>
+#include <vector>
+
+namespace xv {
+
+namespace {
+
+class RawSource final : public XvSource {
+public:
+    bool open(const std::string &path, const XvRawOptions &options, std::string &error)
+    {
+        m_options = options;
+        m_info.path = path;
+        m_info.container = "raw";
+        m_info.codec = "uncompressed";
+        if (!options.format || options.width <= 0 || options.height <= 0 || options.width > 65536 || options.height > 65536) {
+            error = "The picture size or format is missing";
+            return false;
+        }
+        m_layout = xvFrameLayout(*options.format, options.width, options.height, options.rows);
+        if (!m_layout.size) {
+            error = "The row length or number of rows is too small for this picture";
+            return false;
+        }
+        std::error_code failed;
+        const auto size = std::filesystem::file_size(toPath(path), failed);
+        m_file.open(toPath(path), std::ios::binary);
+        if (failed || !m_file) {
+            error = "The file cannot be read";
+            return false;
+        }
+        const int64_t available = int64_t(size) - options.offset;
+        const int64_t step = int64_t(m_layout.size) + options.gap;
+        // The gap after the last frame may be missing
+        m_info.frameCount = available < int64_t(m_layout.size) || options.offset < 0 || options.gap < 0 ? 0 : (available + options.gap) / step;
+        if (m_info.frameCount < 1) {
+            error = "The file is smaller than one frame of this size and format (" + std::to_string(m_layout.size) + " bytes)";
+            return false;
+        }
+        const int64_t rest = available - (m_info.frameCount * step - options.gap);
+        if (rest > 0 && rest != options.gap)
+            m_info.note = std::to_string(rest) + " bytes remain after the last frame. The size or format may be wrong.";
+        m_info.format = options.format;
+        m_info.storedAs = options.format->id;
+        m_info.width = options.width;
+        m_info.height = options.height;
+        m_info.frameRate = options.frameRate;
+        m_info.color = options.color;
+        return true;
+    }
+
+    XvPicture read(int64_t frame, std::string &error) override
+    {
+        if (frame < 0 || frame >= m_info.frameCount) {
+            error = "There is no frame " + std::to_string(frame);
+            return {};
+        }
+        m_buffer.resize(m_layout.size);
+        m_file.clear();
+        m_file.seekg(std::streamoff(m_options.offset + frame * (int64_t(m_layout.size) + m_options.gap)));
+        m_file.read(reinterpret_cast<char *>(m_buffer.data()), std::streamsize(m_buffer.size()));
+        if (size_t(m_file.gcount()) != m_buffer.size()) {
+            error = "Frame " + std::to_string(frame) + " cannot be read";
+            return {};
+        }
+        XvPicture picture = xvUnpack(*m_options.format, m_layout, m_info.width, m_info.height, m_buffer.data());
+        picture.color = m_info.color;
+        return picture;
+    }
+
+    std::unique_ptr<XvSource> clone(std::string &error) const override
+    {
+        auto copy = std::make_unique<RawSource>();
+        if (!copy->open(m_info.path, m_options, error))
+            return nullptr;
+        return copy;
+    }
+
+private:
+    XvRawOptions m_options;
+    XvFrameLayout m_layout;
+    std::ifstream m_file;
+    std::vector<uint8_t> m_buffer;
+};
+
+std::string lower(std::string s)
+{
+    std::ranges::transform(s, s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return s;
+}
+
+// "1920x1080" -> 1920, 1080 and the rest behind it
+std::optional<std::array<int, 2>> sizeIn(std::string_view s)
+{
+    const size_t x = s.find('x');
+    if (x == s.npos || x == 0 || x + 1 >= s.size() || x > 5)
+        return {};
+    std::array<int, 2> size{};
+    for (const char c : s.substr(0, x)) {
+        if (!std::isdigit(static_cast<unsigned char>(c)))
+            return {};
+        size[0] = size[0] * 10 + c - '0';
+    }
+    size_t digits = 0;
+    for (const char c : s.substr(x + 1)) {
+        if (!std::isdigit(static_cast<unsigned char>(c)) || ++digits > 5)
+            break;
+        size[1] = size[1] * 10 + c - '0';
+    }
+    if (!digits || size[0] < 2 || size[1] < 2)
+        return {};
+    return size;
+}
+
+struct NamedSize {
+    const char *name;
+    int width, height;
+};
+constexpr NamedSize NamedSizes[] = {
+    {"sqcif", 128, 96},     {"qcif", 176, 144},     {"cif", 352, 288},      {"4cif", 704, 576},     {"16cif", 1408, 1152}, {"qvga", 320, 240},
+    {"vga", 640, 480},      {"svga", 800, 600},     {"xga", 1024, 768},     {"wvga", 832, 480},     {"wqvga", 416, 240},   {"ntsc", 720, 480},
+    {"pal", 720, 576},      {"360p", 640, 360},     {"480p", 854, 480},     {"576p", 1024, 576},    {"720p", 1280, 720},   {"1080p", 1920, 1080},
+    {"1080i", 1920, 1080},  {"1440p", 2560, 1440},  {"2160p", 3840, 2160},  {"4320p", 7680, 4320},  {"uhd", 3840, 2160},   {"4k", 3840, 2160},
+    {"8k", 7680, 4320},     {"fhd", 1920, 1080}};
+
+} // namespace
+
+std::unique_ptr<XvSource> xvOpenRaw(const std::string &path, const XvRawOptions &options, std::string &error)
+{
+    auto source = std::make_unique<RawSource>();
+    if (!source->open(path, options, error))
+        return nullptr;
+    return source;
+}
+
+bool xvLooksRaw(const std::string &path)
+{
+    std::string ext = lower(fromPath(toPath(path).extension()));
+    if (ext.empty())
+        return false;
+    ext.erase(0, 1);
+    for (const char *known : {"yuv", "raw", "420", "422", "444", "y"})
+        if (ext == known)
+            return true;
+    return ext != "gray" && xvFindFormat(ext) != nullptr;
+}
+
+XvRawGuess xvGuessRaw(const std::string &path)
+{
+    XvRawGuess g;
+    g.options.width = 1920;
+    g.options.height = 1080;
+    g.options.frameRate = {25, 1};
+    const std::string name = lower(fromPath(toPath(path).filename()));
+
+    // The longest format name between two separators, since some contain "_" themselves
+    const auto separates = [&](size_t i) { return i >= name.size() || !std::isalnum(static_cast<unsigned char>(name[i])); };
+    size_t length = 0;
+    const auto tryName = [&](const std::string &candidate, const XvFormat &format) {
+        if (candidate.size() <= length || std::ranges::all_of(candidate, [](unsigned char c) { return std::isdigit(c); }))
+            return;
+        for (size_t at = name.find(candidate); at != name.npos; at = name.find(candidate, at + 1))
+            if ((at == 0 || separates(at - 1)) && separates(at + candidate.size())) {
+                g.options.format = &format;
+                g.formatKnown = true;
+                length = candidate.size();
+            }
+    };
+    for (const XvFormat &f : xvFormats()) {
+        tryName(f.id, f);
+        for (const std::string &a : f.aliases)
+            tryName(a, f);
+    }
+
+    std::vector<std::string> words;
+    std::string word;
+    for (size_t i = 0; i <= name.size(); ++i) {
+        // The point of "23.98" does not separate, that of "0001.yuv" does
+        const bool inNumber = i > 0 && i + 1 < name.size() && name[i] == '.' && std::isdigit(static_cast<unsigned char>(name[i - 1]))
+            && std::isdigit(static_cast<unsigned char>(name[i + 1]));
+        if (i < name.size() && (std::isalnum(static_cast<unsigned char>(name[i])) || inNumber)) {
+            word += name[i];
+        } else if (!word.empty()) {
+            words.push_back(std::move(word));
+            word.clear();
+        }
+    }
+
+    int depth = 0;
+    std::string sampling;
+    XvColorInfo &color = g.options.color;
+    bool rateKnown = false;
+    const auto setRate = [&](double fps) {
+        if (fps >= 1 && fps <= 1000) {
+            g.options.frameRate = xvFrameRate(fps);
+            rateKnown = true;
+        }
+    };
+    for (size_t i = 0; i < words.size(); ++i) {
+        const std::string &w = words[i];
+        if (const auto size = sizeIn(w); size && !g.sizeKnown) {
+            g.options.width = (*size)[0];
+            g.options.height = (*size)[1];
+            g.sizeKnown = true;
+            const std::string rest = w.substr(std::to_string((*size)[0]).size() + 1 + std::to_string((*size)[1]).size());
+            if (rest.size() > 1 && rest[0] == 'p') // 1920x1080p50
+                setRate(std::atof(rest.c_str() + 1));
+            else if (i + 1 < words.size() && !rateKnown) { // crew_704x576_30
+                char *end = nullptr;
+                const double fps = std::strtod(words[i + 1].c_str(), &end);
+                if (!*end && fps >= 10 && fps <= 300)
+                    setRate(fps);
+            }
+            continue;
+        }
+        for (const NamedSize &n : NamedSizes) {
+            const std::string_view known = n.name;
+            if (g.sizeKnown || w.compare(0, known.size(), known) != 0)
+                continue;
+            const std::string rest = w.substr(known.size());
+            if (!rest.empty() && (known.back() != 'p' || !std::isdigit(static_cast<unsigned char>(rest[0]))))
+                continue;
+            g.options.width = n.width;
+            g.options.height = n.height;
+            g.sizeKnown = true;
+            if (!rest.empty()) // 1080p50
+                setRate(std::atof(rest.c_str()));
+        }
+        if (const size_t at = w.find_first_not_of("0123456789."); at != w.npos && at > 0) {
+            const std::string unit = w.substr(at);
+            const double number = std::atof(w.c_str());
+            if (unit == "fps" || unit == "hz")
+                setRate(number);
+            else if (unit == "bit" || unit == "bits" || unit == "b" || unit == "bpp" || unit == "bpc")
+                depth = int(number);
+        }
+        if (w == "420" || w == "422" || w == "444" || w == "400" || w == "440" || w == "411")
+            sampling = w;
+        else if (w == "pq" || w == "hdr10" || w == "st2084" || w == "smpte2084")
+            color.transfer = XvTransfer::PQ;
+        else if (w == "hlg")
+            color.transfer = XvTransfer::HLG;
+        else if (w == "bt2020" || w == "rec2020")
+            color.matrix = XvMatrix::BT2020, color.primaries = XvPrimaries::BT2020;
+        else if (w == "bt709" || w == "rec709")
+            color.matrix = XvMatrix::BT709, color.primaries = XvPrimaries::BT709;
+        else if (w == "bt601" || w == "rec601")
+            color.matrix = XvMatrix::BT601;
+        else if (w == "full" || w == "fullrange" || w == "pc")
+            color.range = XvRange::Full;
+    }
+    if (!g.options.format) {
+        g.formatKnown = !sampling.empty();
+        const XvFormat *base = xvFindFormat(sampling == "400" ? "gray" : "yuv" + (sampling.empty() ? "420" : sampling) + "p");
+        g.options.format = base ? base : xvFindFormat("yuv420p");
+    }
+    if (depth && g.options.format->depth != depth)
+        if (const XvFormat *f = xvFormatWithDepth(*g.options.format, depth))
+            g.options.format = f;
+    return g;
+}
+
+std::string xvRawNameFor(int width, int height, XvRational rate, const XvFormat &format, const XvColorInfo &color)
+{
+    char fps[32];
+    std::snprintf(fps, sizeof fps, "%.3f", rate.value());
+    std::string number = fps;
+    number.erase(number.find_last_not_of('0') + 1);
+    if (number.back() == '.')
+        number.pop_back();
+    std::string s = std::to_string(width) + "x" + std::to_string(height) + "_" + number + "fps_" + format.id;
+    const XvColorInfo usual = xvResolveColor({}, width, height), c = xvResolveColor(color, width, height);
+    if (c.matrix != usual.matrix)
+        s += c.matrix == XvMatrix::BT2020 ? "_bt2020" : c.matrix == XvMatrix::BT709 ? "_bt709" : c.matrix == XvMatrix::BT601 ? "_bt601" : "";
+    if (c.isHdr())
+        s += c.transfer == XvTransfer::PQ ? "_pq" : "_hlg";
+    if (c.range == XvRange::Full)
+        s += "_full";
+    return s;
+}
+
+} // namespace xv

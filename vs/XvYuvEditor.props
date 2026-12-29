@@ -1,0 +1,92 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings of all projects: where the libraries are and how to compile. -->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Label="UserMacros">
+    <XvRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\'))</XvRoot>
+    <XvVersion>0.1.0</XvVersion>
+    <!-- Both versions of Visual Studio share the projects, but not their results -->
+    <XvStudio>$(VisualStudioVersion)</XvStudio>
+    <XvStudio Condition="'$(VisualStudioVersion)'=='17.0'">2022</XvStudio>
+    <XvStudio Condition="'$(VisualStudioVersion)'=='18.0'">2026</XvStudio>
+  </PropertyGroup>
+  <!-- Other places for the libraries: in this file (not in git) or in environment variables of the same name -->
+  <Import Project="$(MSBuildThisFileDirectory)local.props" Condition="Exists('$(MSBuildThisFileDirectory)local.props')" />
+  <PropertyGroup Label="UserMacros">
+    <XvQtDir Condition="'$(XvQtDir)'==''">C:\Qt\6.8.3\msvc2022_64</XvQtDir>
+    <XvFFmpegDir Condition="'$(XvFFmpegDir)'==''">$(XvRoot)deps\ffmpeg</XvFFmpegDir>
+    <XvVlcDir Condition="'$(XvVlcDir)'==''">$(XvRoot)deps\vlc-3.0.24</XvVlcDir>
+    <XvQtDir>$([MSBuild]::EnsureTrailingSlash('$(XvQtDir)'))</XvQtDir>
+    <XvFFmpegDir>$([MSBuild]::EnsureTrailingSlash('$(XvFFmpegDir)'))</XvFFmpegDir>
+    <XvVlcDir>$([MSBuild]::EnsureTrailingSlash('$(XvVlcDir)'))</XvVlcDir>
+    <XvQtDebug Condition="'$(Configuration)'=='Debug'">d</XvQtDebug>
+  </PropertyGroup>
+  <PropertyGroup>
+    <!-- The output folder has the layout of the finished program and runs as it is -->
+    <OutDir>$(XvRoot)out\vs$(XvStudio)\$(Configuration)\</OutDir>
+    <IntDir>$(XvRoot)out\vs$(XvStudio)\obj\$(Configuration)\$(ProjectName)\</IntDir>
+    <XvMocDir>$(IntDir)moc\</XvMocDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <LanguageStandard_C>stdc11</LanguageStandard_C>
+      <ConformanceMode>true</ConformanceMode>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <WarningLevel>Level4</WarningLevel>
+      <TreatAngleIncludeAsExternal>true</TreatAngleIncludeAsExternal>
+      <ExternalWarningLevel>TurnOffAllWarnings</ExternalWarningLevel>
+      <!-- 4251: members of exported classes are from the standard library. A program has to
+           use the same compiler as the libraries anyway. -->
+      <DisableSpecificWarnings>4251;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <AdditionalOptions>/utf-8 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
+      <PreprocessorDefinitions>WIN32;_WIN64;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(XvRoot)libs\XvPixel\include;$(XvRoot)libs\XvMedia\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+    </Link>
+  </ItemDefinitionGroup>
+  <!-- XvUseFFmpeg and XvUseQt are set by the projects -->
+  <ItemDefinitionGroup Condition="'$(XvUseFFmpeg)'=='true'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(XvFFmpegDir)include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(XvFFmpegDir)lib\msvc;$(XvFFmpegDir)lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>avformat.lib;avcodec.lib;swscale.lib;avutil.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(XvUseQt)'=='true'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(XvMocDir);$(XvRoot)app\src;$(XvQtDir)include;$(XvQtDir)include\QtCore;$(XvQtDir)include\QtGui;$(XvQtDir)include\QtWidgets;$(XvQtDir)include\QtTest;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>QT_CORE_LIB;QT_GUI_LIB;QT_WIDGETS_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(XvQtDir)lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>Qt6Core$(XvQtDebug).lib;Qt6Gui$(XvQtDebug).lib;Qt6Widgets$(XvQtDebug).lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(XvUseQt)'=='true' And '$(Configuration)'=='Release'">
+    <ClCompile>
+      <PreprocessorDefinitions>QT_NO_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+</Project>

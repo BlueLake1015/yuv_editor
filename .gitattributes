@@ -1,0 +1,7 @@
+# Visual Studio files keep the line endings of Windows
+*.sln      text eol=crlf
+*.vcxproj  text eol=crlf
+*.filters  text eol=crlf
+*.props    text eol=crlf
+*.targets  text eol=crlf
+*.sh       text eol=lf

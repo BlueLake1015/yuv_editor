@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=XvYuvEditor
+Comment=Play, convert and export YUV video
+Exec=XvYuvEditor %f
+Icon=xvyuveditor
+Categories=AudioVideo;Video;Qt;
+MimeType=video/mp4;video/x-matroska;video/quicktime;video/mpeg;video/webm;video/x-msvideo;application/octet-stream;

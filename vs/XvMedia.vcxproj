@@ -1,0 +1,70 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!-- Written by scripts/make_vs_projects.py -->
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <Keyword>Win32Proj</Keyword>
+    <ProjectGuid>{5556C7C3-887A-5791-BDA4-D06D5F78BD6C}</ProjectGuid>
+    <RootNamespace>XvMedia</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <XvUseFFmpeg>true</XvUseFFmpeg>
+    <XvUseVlc>true</XvUseVlc>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <!-- The toolset of the Visual Studio that opens the project: v143 in 2022, v145 in 2026 -->
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Debug'">true</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Release'">false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="XvYuvEditor.props" />
+  </ImportGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(XvVlcDir)sdk\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>XVMEDIA_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <AdditionalLibraryDirectories>$(XvVlcDir)sdk\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>libvlc.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClInclude Include="..\libs\XvMedia\include\XvMedia\XvExporter.h" />
+    <ClInclude Include="..\libs\XvMedia\include\XvMedia\XvMediaExport.h" />
+    <ClInclude Include="..\libs\XvMedia\include\XvMedia\XvSource.h" />
+    <ClInclude Include="..\libs\XvMedia\src\XvFFmpeg.h" />
+    <ClInclude Include="..\libs\XvMedia\src\XvFile.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\libs\XvMedia\src\XvExporter.cpp" />
+    <ClCompile Include="..\libs\XvMedia\src\XvFFmpegSource.cpp" />
+    <ClCompile Include="..\libs\XvMedia\src\XvFrameConverter.cpp" />
+    <ClCompile Include="..\libs\XvMedia\src\XvRawSource.cpp" />
+    <ClCompile Include="..\libs\XvMedia\src\XvSource.cpp" />
+    <ClCompile Include="..\libs\XvMedia\src\XvVlcSource.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="XvPixel.vcxproj">
+      <Project>{E1081F99-DA12-58A4-9507-2061D2C63AFE}</Project>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Import Project="XvYuvEditor.targets" />
+</Project>

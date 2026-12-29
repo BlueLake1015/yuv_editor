@@ -1,0 +1,72 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.14.36001.1
+MinimumVisualStudioVersion = 17.0.31903.59
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "XvYuvEditor", "vs\XvYuvEditor.vcxproj", "{3FAC36B1-EF1B-5434-AB17-D7FEA8F97958}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "XvYuvEditorUi", "vs\XvYuvEditorUi.vcxproj", "{01CFF521-D1B4-5B92-8A65-AC2809D932AC}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "XvPixel", "vs\XvPixel.vcxproj", "{E1081F99-DA12-58A4-9507-2061D2C63AFE}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "XvMedia", "vs\XvMedia.vcxproj", "{5556C7C3-887A-5791-BDA4-D06D5F78BD6C}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "test_pixel", "vs\test_pixel.vcxproj", "{E08D15DB-02B5-533E-B906-EE9D12093909}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "test_media", "vs\test_media.vcxproj", "{5F06FF56-CEBB-5C14-9B65-B74A78BE280D}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "test_ui", "vs\test_ui.vcxproj", "{ECB00EE4-F1CF-571B-B648-A70514BEB676}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Tests", "Tests", "{4FB4D3C1-FF10-5AB5-834D-D22B7C0202EC}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Settings", "Settings", "{49DBD06D-14CC-5956-ADF2-608216464BE4}"
+	ProjectSection(SolutionItems) = preProject
+		README.md = README.md
+		vs\XvYuvEditor.props = vs\XvYuvEditor.props
+		vs\XvYuvEditor.targets = vs\XvYuvEditor.targets
+	EndProjectSection
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|x64 = Debug|x64
+		Release|x64 = Release|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{3FAC36B1-EF1B-5434-AB17-D7FEA8F97958}.Debug|x64.ActiveCfg = Debug|x64
+		{3FAC36B1-EF1B-5434-AB17-D7FEA8F97958}.Debug|x64.Build.0 = Debug|x64
+		{3FAC36B1-EF1B-5434-AB17-D7FEA8F97958}.Release|x64.ActiveCfg = Release|x64
+		{3FAC36B1-EF1B-5434-AB17-D7FEA8F97958}.Release|x64.Build.0 = Release|x64
+		{01CFF521-D1B4-5B92-8A65-AC2809D932AC}.Debug|x64.ActiveCfg = Debug|x64
+		{01CFF521-D1B4-5B92-8A65-AC2809D932AC}.Debug|x64.Build.0 = Debug|x64
+		{01CFF521-D1B4-5B92-8A65-AC2809D932AC}.Release|x64.ActiveCfg = Release|x64
+		{01CFF521-D1B4-5B92-8A65-AC2809D932AC}.Release|x64.Build.0 = Release|x64
+		{E1081F99-DA12-58A4-9507-2061D2C63AFE}.Debug|x64.ActiveCfg = Debug|x64
+		{E1081F99-DA12-58A4-9507-2061D2C63AFE}.Debug|x64.Build.0 = Debug|x64
+		{E1081F99-DA12-58A4-9507-2061D2C63AFE}.Release|x64.ActiveCfg = Release|x64
+		{E1081F99-DA12-58A4-9507-2061D2C63AFE}.Release|x64.Build.0 = Release|x64
+		{5556C7C3-887A-5791-BDA4-D06D5F78BD6C}.Debug|x64.ActiveCfg = Debug|x64
+		{5556C7C3-887A-5791-BDA4-D06D5F78BD6C}.Debug|x64.Build.0 = Debug|x64
+		{5556C7C3-887A-5791-BDA4-D06D5F78BD6C}.Release|x64.ActiveCfg = Release|x64
+		{5556C7C3-887A-5791-BDA4-D06D5F78BD6C}.Release|x64.Build.0 = Release|x64
+		{E08D15DB-02B5-533E-B906-EE9D12093909}.Debug|x64.ActiveCfg = Debug|x64
+		{E08D15DB-02B5-533E-B906-EE9D12093909}.Debug|x64.Build.0 = Debug|x64
+		{E08D15DB-02B5-533E-B906-EE9D12093909}.Release|x64.ActiveCfg = Release|x64
+		{E08D15DB-02B5-533E-B906-EE9D12093909}.Release|x64.Build.0 = Release|x64
+		{5F06FF56-CEBB-5C14-9B65-B74A78BE280D}.Debug|x64.ActiveCfg = Debug|x64
+		{5F06FF56-CEBB-5C14-9B65-B74A78BE280D}.Debug|x64.Build.0 = Debug|x64
+		{5F06FF56-CEBB-5C14-9B65-B74A78BE280D}.Release|x64.ActiveCfg = Release|x64
+		{5F06FF56-CEBB-5C14-9B65-B74A78BE280D}.Release|x64.Build.0 = Release|x64
+		{ECB00EE4-F1CF-571B-B648-A70514BEB676}.Debug|x64.ActiveCfg = Debug|x64
+		{ECB00EE4-F1CF-571B-B648-A70514BEB676}.Debug|x64.Build.0 = Debug|x64
+		{ECB00EE4-F1CF-571B-B648-A70514BEB676}.Release|x64.ActiveCfg = Release|x64
+		{ECB00EE4-F1CF-571B-B648-A70514BEB676}.Release|x64.Build.0 = Release|x64
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{E08D15DB-02B5-533E-B906-EE9D12093909} = {4FB4D3C1-FF10-5AB5-834D-D22B7C0202EC}
+		{5F06FF56-CEBB-5C14-9B65-B74A78BE280D} = {4FB4D3C1-FF10-5AB5-834D-D22B7C0202EC}
+		{ECB00EE4-F1CF-571B-B648-A70514BEB676} = {4FB4D3C1-FF10-5AB5-834D-D22B7C0202EC}
+	EndGlobalSection
+EndGlobal

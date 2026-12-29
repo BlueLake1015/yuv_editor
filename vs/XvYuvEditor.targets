@@ -1,0 +1,77 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!-- Build steps that Visual Studio does not have itself: Qt's code generators, and
+     collecting the DLLs next to the programs. No extension is needed. -->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Target Name="XvCheckLibraries" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(XvUseFFmpeg)'=='true' And !Exists('$(XvFFmpegDir)include\libavcodec\avcodec.h')"
+           Text="FFmpeg is not in $(XvFFmpegDir). See 'Windows, Visual Studio' in README.md." />
+    <Error Condition="'$(XvUseVlc)'=='true' And !Exists('$(XvVlcDir)sdk\include\vlc\vlc.h')"
+           Text="libVLC with its sdk folder is not in $(XvVlcDir). See 'Windows, Visual Studio' in README.md." />
+    <Error Condition="'$(XvUseQt)'=='true' And !Exists('$(XvQtDir)bin\moc.exe')"
+           Text="Qt 6 for MSVC is not in $(XvQtDir). See 'Windows, Visual Studio' in README.md." />
+  </Target>
+
+  <!-- moc and rcc. Every header and source file of the project with Q_OBJECT and every .qrc
+       file is found here. The results are compiled together as mocs.cpp. -->
+  <ItemGroup Condition="'$(XvUseQt)'=='true'">
+    <ClCompile Include="$(XvMocDir)mocs.cpp" Visible="false" />
+  </ItemGroup>
+  <Target Name="XvFindQtSources" Condition="'$(XvUseQt)'=='true'">
+    <MakeDir Directories="$(XvMocDir)" />
+    <ItemGroup>
+      <XvMoc Include="@(ClInclude)" Condition="'%(FullPath)'!='' And $([System.IO.File]::ReadAllText('%(FullPath)').Contains('Q_OBJECT'))">
+        <Result>moc_%(Filename).cpp</Result>
+      </XvMoc>
+      <XvMocIncluded Include="@(XvMoc->'%(Result)')" />
+      <XvMocCpp Include="@(ClCompile)" Condition="'%(Filename)'!='mocs'" />
+      <XvMoc Include="@(XvMocCpp)" Condition="'%(FullPath)'!='' And $([System.IO.File]::ReadAllText('%(FullPath)').Contains('Q_OBJECT'))">
+        <Result>%(Filename).moc</Result>
+      </XvMoc>
+      <XvRcc Include="@(None)" Condition="'%(Extension)'=='.qrc'" />
+      <XvMocIncluded Include="@(XvRcc->'qrc_%(Filename).cpp')" />
+    </ItemGroup>
+  </Target>
+  <Target Name="XvRunMoc" DependsOnTargets="XvFindQtSources" Inputs="%(XvMoc.FullPath)" Outputs="$(XvMocDir)%(XvMoc.Result)">
+    <Exec Condition="'%(XvMoc.Identity)'!=''" StandardOutputImportance="low"
+          Command="&quot;$(XvQtDir)bin\moc.exe&quot; --compiler-flavor=msvc -DWIN32 -D_WIN32 -D_WIN64 &quot;-I$(XvRoot)libs\XvPixel\include&quot; &quot;-I$(XvRoot)libs\XvMedia\include&quot; &quot;-I$(XvQtDir)include&quot; &quot;-I$(XvQtDir)include\QtCore&quot; &quot;%(XvMoc.FullPath)&quot; -o &quot;$(XvMocDir)%(XvMoc.Result)&quot;" />
+  </Target>
+  <Target Name="XvRunRcc" DependsOnTargets="XvFindQtSources" Inputs="%(XvRcc.FullPath)" Outputs="$(XvMocDir)qrc_%(XvRcc.Filename).cpp">
+    <Exec Condition="'%(XvRcc.Identity)'!=''"
+          Command="&quot;$(XvQtDir)bin\rcc.exe&quot; -name %(XvRcc.Filename) &quot;%(XvRcc.FullPath)&quot; -o &quot;$(XvMocDir)qrc_%(XvRcc.Filename).cpp&quot;" />
+  </Target>
+  <Target Name="XvQtSources" BeforeTargets="ClCompile" DependsOnTargets="XvRunMoc;XvRunRcc" Condition="'$(XvUseQt)'=='true'">
+    <WriteLinesToFile File="$(XvMocDir)mocs.cpp" Lines="@(XvMocIncluded->'#include &quot;%(Identity)&quot;')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+  <Target Name="XvCleanQtSources" AfterTargets="Clean" Condition="'$(XvUseQt)'=='true'">
+    <RemoveDir Directories="$(XvMocDir)" />
+  </Target>
+
+  <!-- DLLs that XvMedia needs. Of VLC's plugins, those for its own interface, for sound, recording
+       and streaming to others stay out. -->
+  <Target Name="XvCopyLibraries" AfterTargets="Link" Condition="'$(XvUseVlc)'=='true'">
+    <ItemGroup>
+      <XvDll Include="$(XvFFmpegDir)bin\*.dll" Exclude="$(XvFFmpegDir)bin\avdevice*.dll;$(XvFFmpegDir)bin\avfilter*.dll" />
+      <XvDll Include="$(XvVlcDir)libvlc.dll;$(XvVlcDir)libvlccore.dll" />
+      <XvVlcPlugin Include="$(XvVlcDir)plugins\**\*.dll"
+                   Exclude="$(XvVlcDir)plugins\access_output\**;$(XvVlcDir)plugins\audio_filter\**;$(XvVlcDir)plugins\audio_mixer\**;$(XvVlcDir)plugins\audio_output\**;$(XvVlcDir)plugins\control\**;$(XvVlcDir)plugins\gui\**;$(XvVlcDir)plugins\mux\**;$(XvVlcDir)plugins\stream_out\**;$(XvVlcDir)plugins\video_splitter\**;$(XvVlcDir)plugins\visualization\**;$(XvVlcDir)plugins\codec\libx26*_plugin.dll;$(XvVlcDir)plugins\misc\libaudioscrobbler_plugin.dll;$(XvVlcDir)plugins\misc\libaddons*_plugin.dll" />
+      <XvVlcLua Include="$(XvVlcDir)lua\playlist\**\*" />
+      <XvLicence Include="$(XvRoot)third_party\licenses\*.txt;$(XvFFmpegDir)licenses\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(XvDll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(XvVlcPlugin)" DestinationFiles="@(XvVlcPlugin->'$(OutDir)plugins\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(XvVlcLua)" DestinationFiles="@(XvVlcLua->'$(OutDir)lua\playlist\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(XvVlcDir)COPYING.txt;$(XvVlcDir)AUTHORS.txt" DestinationFiles="$(OutDir)licenses\VLC-COPYING.txt;$(OutDir)licenses\VLC-AUTHORS.txt" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(XvLicence)" DestinationFolder="$(OutDir)licenses" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!-- DLLs and plugins of Qt -->
+  <Target Name="XvDeployQt" AfterTargets="Link" Condition="'$(XvDeployQt)'=='true'" Inputs="$(TargetPath)" Outputs="$(IntDir)windeployqt.stamp">
+    <Exec StandardOutputImportance="low"
+          Command="&quot;$(XvQtDir)bin\windeployqt.exe&quot; --$(Configuration.ToLower()) --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-opengl-sw &quot;$(TargetPath)&quot;" />
+    <Touch Files="$(IntDir)windeployqt.stamp" AlwaysCreate="true" />
+  </Target>
+  <!-- With QT_QPA_PLATFORM=offscreen the test of the window needs no desktop -->
+  <Target Name="XvDeployOffscreen" AfterTargets="XvDeployQt" Condition="'$(ProjectName)'=='test_ui'">
+    <Copy SourceFiles="$(XvQtDir)plugins\platforms\qoffscreen$(XvQtDebug).dll" DestinationFolder="$(OutDir)platforms" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

@@ -1,0 +1,71 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="Header files">
+      <UniqueIdentifier>{547a1981-cbca-5be7-9370-0633d567fd97}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source files">
+      <UniqueIdentifier>{bd4799ce-6b77-5d58-8a39-5f207687e12f}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Resources">
+      <UniqueIdentifier>{5162fbee-50e5-5cb3-bc3b-f1b3c405104e}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\app\src\Canvas.h">
+      <Filter>Header files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\app\src\Dialogs.h">
+      <Filter>Header files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\app\src\FormatBox.h">
+      <Filter>Header files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\app\src\MainWindow.h">
+      <Filter>Header files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\app\src\Panel.h">
+      <Filter>Header files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\app\src\Player.h">
+      <Filter>Header files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\app\src\Theme.h">
+      <Filter>Header files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\app\src\Timeline.h">
+      <Filter>Header files</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\app\src\Canvas.cpp">
+      <Filter>Source files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\app\src\Dialogs.cpp">
+      <Filter>Source files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\app\src\FormatBox.cpp">
+      <Filter>Source files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\app\src\MainWindow.cpp">
+      <Filter>Source files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\app\src\Panel.cpp">
+      <Filter>Source files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\app\src\Player.cpp">
+      <Filter>Source files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\app\src\Theme.cpp">
+      <Filter>Source files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\app\src\Timeline.cpp">
+      <Filter>Source files</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\app\resources\app.qrc">
+      <Filter>Resources</Filter>
+    </None>
+  </ItemGroup>
+</Project>
