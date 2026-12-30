@@ -209,6 +209,13 @@ private slots:
         QTest::keyClick(format->lineEdit(), Qt::Key_Return);
         QCOMPARE(QString::fromStdString(panel->outputFormat()->id), QStringLiteral("yuyv422"));
         QVERIFY(QTest::qWaitFor([&] { return result().depth() == 8 && result().log2ChromaH() == 0; }, 3000));
+        // This name also says that the range is full
+        format->setFocus();
+        format->lineEdit()->setText(QStringLiteral("yuvj422p"));
+        QTest::keyClick(format->lineEdit(), Qt::Key_Return);
+        QCOMPARE(QString::fromStdString(panel->outputFormat()->id), QStringLiteral("yuv422p"));
+        QVERIFY(panel->settings().color.range == XvRange::Full);
+        QVERIFY(QTest::qWaitFor([&] { return result().color.range == XvRange::Full; }, 3000));
         // The keyboard belongs to the picture again: Space plays
         QVERIFY(QTest::qWaitFor([&] { return w.canvas()->hasFocus(); }, 1000));
         QTest::keyClick(w.canvas(), Qt::Key_Space);
@@ -349,6 +356,15 @@ private slots:
         dialog.show();
         save(&dialog, "raw");
         QCOMPARE(dialog.options().width, 320);
+        auto *format = dialog.findChild<FormatBox *>();
+        dialog.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&dialog));
+        format->setFocus();
+        format->lineEdit()->setText(QStringLiteral("yuvj420p"));
+        QTest::keyClick(format->lineEdit(), Qt::Key_Tab);
+        QVERIFY(dialog.options().format->id == "yuv420p" && dialog.options().color.range == XvRange::Full);
+        format->setFormat(xvFindFormat("m420"));
+        QVERIFY(dialog.options().format->id == "m420" && dialog.options().color.range == XvRange::Unknown);
         dialog.findChildren<QSpinBox *>().first()->setValue(20000); // larger than the file
         for (QPushButton *b : dialog.findChildren<QPushButton *>())
             if (b->text().contains(QStringLiteral("Open")))

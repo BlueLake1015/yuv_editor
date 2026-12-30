@@ -10,6 +10,7 @@ mkdir -p "$dir" && cd "$dir"
 "$tool" write in12.yuv yuv444p12le 100
 "$tool" write in422.yuv yuv422p10le 100
 "$tool" write gray.yuv gray 100
+"$tool" write ya.yuv ya8 1
 size="-f rawvideo -s 320x192 -r 25"
 enc() { # <input> <format> <output> <options>
   local in=$1 format=$2 out=$3; shift 3
@@ -35,6 +36,7 @@ enc gray.yuv gray gray.mkv -c:v ffv1 &
 enc in8.yuv yuv420p flv.flv $fast -c:v libx264 -bf 2 -crf 12 &
 enc in8.yuv yuv420p vfr.mkv $fast -c:v libx264 -bf 2 -crf 12 -vf "select='not(mod(n,2))',settb=1/1000,setpts='40*(N+5*floor(N/10))'" -fps_mode passthrough &
 enc in8.yuv yuv420p rgb.png -frames:v 1 -pix_fmt rgb24 &
+enc ya.yuv ya8 gray_alpha.png -frames:v 1 &
 "$ffmpeg" -nostdin -v error -y -f lavfi -i "sine=d=1" sound.wav &
 wait
 "$ffmpeg" -nostdin -v error -y -display_rotation -90 -i h264_bframes.mp4 -c copy rotated.mp4
@@ -44,5 +46,5 @@ cat > list.xspf <<XSPF
 <?xml version="1.0" encoding="UTF-8"?>
 <playlist xmlns="http://xspf.org/ns/0/" version="1"><trackList><track><location>h264_bframes.mp4</location></track></trackList></playlist>
 XSPF
-rm -f in*.yuv gray.yuv
+rm -f in*.yuv gray.yuv ya.yuv
 touch complete

@@ -86,7 +86,7 @@ XvPicture fromYuv(const AVFrame &f, const AVPixFmtDescriptor &d, std::string &er
     const bool chroma = d.nb_components >= 3, alpha = d.flags & AV_PIX_FMT_FLAG_ALPHA;
     const int depth = d.comp[0].depth;
     // Alpha is dropped if there is no format to write it, as with 4:1:1
-    const bool keepAlpha = alpha && xvPlanarFormat(d.log2_chroma_w, d.log2_chroma_h, chroma, true, depth) && chroma;
+    const bool keepAlpha = alpha && xvPlanarFormat(d.log2_chroma_w, d.log2_chroma_h, chroma, true, depth);
     if (!xvPlanarFormat(chroma ? d.log2_chroma_w : 0, chroma ? d.log2_chroma_h : 0, chroma, keepAlpha, depth)) {
         error = std::string("The pixel format ") + d.name + " is not supported";
         return {};

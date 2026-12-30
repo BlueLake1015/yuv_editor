@@ -273,6 +273,8 @@ XvRawOptions RawDialog::options() const
     o.gap = int64_t(m_gap->value());
     o.rows.stride = m_stride->value();
     o.rows.sliceHeight = m_slice->value();
+    if (m_format->isFullRange())
+        o.color.range = XvRange::Full;
     return o;
 }
 
@@ -290,7 +292,8 @@ void RawDialog::refresh()
         return;
     }
     const XvSourceInfo &info = source->info();
-    m_status->setText(tr("%1 frames.").arg(info.frameCount) + QLatin1Char(' ') + QString::fromStdString(info.note));
+    m_status->setText(tr("%1 frames.").arg(info.frameCount) + QLatin1Char(' ')
+                      + (info.color.range == XvRange::Full ? tr("Full range.") + QLatin1Char(' ') : QString()) + QString::fromStdString(info.note));
     {
         const QSignalBlocker block(m_frame);
         m_frame->setRange(0, int(std::min<int64_t>(info.frameCount - 1, 1 << 30)));
@@ -525,6 +528,8 @@ XvExportOptions ExportDialog::options() const
     o.last = m_last->value();
     o.settings = m_settings;
     o.settings.format = m_format->format();
+    if (m_format->isFullRange())
+        o.settings.color.range = XvRange::Full;
     o.frameRate = m_info.frameRate;
     return o;
 }

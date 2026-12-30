@@ -1,6 +1,6 @@
 # XvYuvEditor
 
-Plays, converts and exports YUV video on Windows and Linux. Reads YUV files in 169 formats and
+Plays, converts and exports YUV video on Windows and Linux. Reads YUV files in 213 formats and
 every media file that FFmpeg or VLC can open, and writes any frame or range of frames as any of
 these formats.
 
@@ -141,16 +141,22 @@ samples are, and reading, writing, the list in the window and the tests follow f
 ## Formats
 
 The identifiers are those of FFmpeg where FFmpeg has the format. The list in the program also finds other
-names, such as `YUY2`, `I420`, `YV12`, `Y210` or `v308`.
+names, such as `YUY2`, `I420`, `YV12`, `Y210` or `v308`. `yuvj420p` and `J420` are `yuv420p` with the full range.
 
 | | |
 |---|---|
 | Planar | `yuv420p` `yuv422p` `yuv444p` with 8, 9, 10, 12, 14, 16 bit; `yuv440p` with 8, 10, 12 bit; `yuv411p` `yuv410p`; V before U (`yvu420p` = YV12, ...); samples in the high bits (`...msble`); without gaps (`...packed`); `imc1` to `imc4` |
-| Semi-planar | `nv12` `nv21` `nv16` `nv61` `nv24` `nv42`; `p010` `p012` `p016` `p210` `p212` `p216` `p410` `p412` `p416`; samples in the low bits (`nv12p10le`, `nv20le`); `nv15` `nv20packed` (Rockchip), `p030` `p230` (Raspberry Pi); tiles of 4x4, 16x16, 32x32, 64x32 and 16x32 (MM21) |
-| Packed 4:2:2 | `yuyv422` `uyvy422` `yvyu422` `vyuy422` `y210` `y212` `y216` `v210` `v216` `uyvy422p10be` `uyvy422p12be` (ST 2110) |
-| Packed 4:4:4 | `vyu444` (v308) `uyv444` (IYU2) `yuv444packed` `vuyx` `xv30` (Y410) `v30x` (v410) `xv36` `xv48`; with alpha `vuya` `ayuv` `uyva` (v408) `ayuv64` `y416` |
-| Packed 4:1:1 | `uyyvyy411` (IYU1) `y41p` |
-| Others | `gray` with 8 to 16 bit; `yuva420p` `yuva422p` `yuva444p` with 8 to 16 bit; big endian variants |
+| Semi-planar | `nv12` `nv21` `nv16` `nv61` `nv24` `nv42`; `p010` `p012` `p016` `p210` `p212` `p216` `p410` `p412` `p416`; samples in the low bits (`nv12p10le`, `nv20le`); `nv15` `nv20packed` `nv30` (Rockchip), `p030` `p230` (Raspberry Pi); `m420`; `av12` with alpha |
+| Tiles | `nv12_...` with 4x4, 8x128, 16x16, 32x32, 64x32, 64x32 in Z order (`nv12_64z32` = NV12T) and 16x32 (MM21); 10 bit: `nv15_4l4` `p010_4l4` `nv12_10be_8l128` `mt2110t` `mt2110r` |
+| Packed 4:2:2 | `yuyv422` `uyvy422` `yvyu422` `vyuy422` `y210` `y212` `y216` `v210` `v216` `yyuv422` `cyuv` `uyvy422p10be` `uyvy422p12be` (ST 2110) |
+| Packed 4:4:4 | `vyu444` (v308) `uyv444` (IYU2) `yuv444packed` `yuv444packed12le` (Y312) `vuyx` `yuvx` `xv30` `v30x` (v410) `xv36` `xv48` `uyv444p10be` `uyv444p12be` (ST 2110); with alpha `vuya` `ayuv` `uyva` (v408) `yuva444packed` `y410` `y412` `ayuv64` `y416` |
+| Packed 4:2:0 | Blocks of 2x2 pixels: `yyyyuv420` with 8, 10, 12 bit (ST 2110), `x0l0` `x0l2` `y0l0` `y0l2` (Arm) |
+| Packed 4:1:1 | `uyyvyy411` (IYU1) `y41p` `y211` |
+| Luma only | `gray` with 8 to 16 bit; `ya8` `ya16` with alpha; without gaps `gray10packedbe` (Y10B), MIPI RAW10 to RAW14 (`gray10mipi`, ...), `gray10ipu3`, `gray10le32` |
+| Others | `yuva420p` `yuva422p` `yuva444p` with 8 to 16 bit; big endian variants |
+
+Not supported: less than 8 bits per sample, floating point, and compressed layouts of graphics memory such as
+AFBC and UBWC.
 
 Files with a header, additional bytes between the frames, longer rows or additional rows, as in dumps of
 video hardware, can be described in the window for the format.

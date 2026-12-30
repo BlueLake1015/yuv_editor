@@ -14,6 +14,7 @@ public:
     void setSource(const xv::XvFormat *format); // for the text of that entry
     const xv::XvFormat *format() const;
     void setFormat(const xv::XvFormat *format);
+    bool isFullRange() const { return m_fullRange; } // the user has typed a name such as yuvj420p
 
 signals:
     void formatChanged();
@@ -23,4 +24,5 @@ private:
     void restoreText();
     bool m_withSame;
     int m_chosen = 0;
+    bool m_fullRange = false;
 };

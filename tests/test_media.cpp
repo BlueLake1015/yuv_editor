@@ -172,6 +172,12 @@ void info()
     }
     source = xvOpenFFmpeg(at("rgb.png"), {}, error);
     CHECK(source && source->info().frameCount == 1 && source->info().format->id == "yuv444p10le", "%s", error.c_str());
+    source = xvOpenFFmpeg(at("gray_alpha.png"), {}, error);
+    CHECK(source && source->info().format->id == "ya8", "%s", error.c_str());
+    if (source) {
+        const XvPicture p = source->read(0, error);
+        CHECK(p.hasAlpha() && !p.hasChroma() && p.sample(3, 100, 100) == 255 && difference(p, picture(0, "gray")) == 0);
+    }
     source = xvOpenFFmpeg(at("rotated.mp4"), {}, error);
     CHECK(source && source->info().width == Height && source->info().height == Width, "%s", error.c_str());
     if (source) { // the first row of squares is now a column
@@ -211,7 +217,7 @@ void damaged()
 
 void raw()
 {
-    for (const char *format : {"yuv420p", "nv12", "v210", "yuyv422", "p010le", "yuv420p10le", "xv30le", "gray"}) {
+    for (const char *format : {"yuv420p", "nv12", "v210", "yuyv422", "p010le", "yuv420p10le", "xv30le", "gray", "m420", "mt2110t", "ya8", "y410le"}) {
         const std::string path = temporary(std::string("raw_") + format);
         writeRaw(path, format, 5);
         std::string error;
@@ -265,6 +271,10 @@ void names()
         {"dump_640x480_nv12_64l32.bin", 640, 480, 25, "nv12_64l32"},
         {"screen.720p.uyvy", 1280, 720, 25, "uyvy422"},
         {"sdi_1920x1080.v210", 1920, 1080, 25, "v210"},
+        {"decoder_1920x1080_mt2110t.yuv", 1920, 1080, 25, "mt2110t"},
+        {"cam_640x480_30fps.y10p", 640, 480, 30, "gray10mipi"},
+        {"alpha_1280x720_y410.raw", 1280, 720, 25, "y410le"},
+        {"jpeg_1280x720_yuvj422p.yuv", 1280, 720, 25, "yuv422p"},
         {"test_4k_i420.yuv", 3840, 2160, 25, "yuv420p"}};
     for (const auto &[name, w, h, fps, format] : cases) {
         const XvRawGuess g = xvGuessRaw(std::string("/some/1x1_dir/") + name);
@@ -273,6 +283,7 @@ void names()
               "%s: %dx%d %.3f %s", name, g.options.width, g.options.height, g.options.frameRate.value(), g.options.format->id.c_str());
     }
     CHECK(!xvGuessRaw("video.yuv").sizeKnown);
+    CHECK(xvGuessRaw("a_64x64_yuvj420p.yuv").options.color.range == XvRange::Full && xvGuessRaw("a_64x64_yuv420p.yuv").options.color.range == XvRange::Unknown);
     CHECK(xvLooksRaw("a.yuv") && xvLooksRaw("a.NV12") && xvLooksRaw("b.v210") && !xvLooksRaw("a.mp4") && !xvLooksRaw("a.y4m") && !xvLooksRaw("a"));
     // Names that the program makes are understood completely
     for (const XvFormat &f : xvFormats())

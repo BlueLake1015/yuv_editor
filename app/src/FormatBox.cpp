@@ -54,8 +54,9 @@ FormatBox::FormatBox(bool withSame, QWidget *parent) : QComboBox(parent), m_with
     completer->popup()->setMinimumWidth(430);
     setCompleter(completer);
     connect(this, &QComboBox::activated, this, [this](int index) {
-        if (index >= 0 && (this->model()->index(index, 0).flags() & Qt::ItemIsEnabled) && index != m_chosen) {
+        if (index >= 0 && (this->model()->index(index, 0).flags() & Qt::ItemIsEnabled) && (index != m_chosen || m_fullRange)) {
             m_chosen = index;
+            m_fullRange = false;
             emit formatChanged();
         }
         restoreText();
@@ -64,8 +65,9 @@ FormatBox::FormatBox(bool withSame, QWidget *parent) : QComboBox(parent), m_with
     connect(lineEdit(), &QLineEdit::returnPressed, this, &FormatBox::finished);
     connect(lineEdit(), &QLineEdit::editingFinished, this, [this] { // a name that was typed completely, also an alias
         const std::string typed = lineEdit()->text().trimmed().toStdString();
-        if (const XvFormat *f = xvFindFormat(typed); f && f != format()) {
+        if (const XvFormat *f = xvFindFormat(typed); f && (f != format() || xvMeansFullRange(typed) != m_fullRange)) {
             setFormat(f);
+            m_fullRange = xvMeansFullRange(typed);
             emit formatChanged();
         }
         restoreText();
@@ -94,6 +96,7 @@ const XvFormat *FormatBox::format() const { return reinterpret_cast<const XvForm
 
 void FormatBox::setFormat(const XvFormat *format)
 {
+    m_fullRange = false;
     for (int i = 0; i < count(); ++i)
         if (reinterpret_cast<const XvFormat *>(itemData(i).value<quintptr>()) == format && (model()->index(i, 0).flags() & Qt::ItemIsEnabled)) {
             m_chosen = i;

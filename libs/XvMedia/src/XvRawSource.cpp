@@ -172,6 +172,7 @@ XvRawGuess xvGuessRaw(const std::string &path)
         for (size_t at = name.find(candidate); at != name.npos; at = name.find(candidate, at + 1))
             if ((at == 0 || separates(at - 1)) && separates(at + candidate.size())) {
                 g.options.format = &format;
+                g.options.color.range = xvMeansFullRange(candidate) ? XvRange::Full : XvRange::Unknown;
                 g.formatKnown = true;
                 length = candidate.size();
             }

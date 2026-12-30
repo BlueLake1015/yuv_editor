@@ -1,6 +1,6 @@
 add_executable(test_pixel test_pixel.cpp check.h)
 target_link_libraries(test_pixel PRIVATE XvPixel FFmpeg::avcodec FFmpeg::avutil)
-foreach(case formats roundTrip ffmpegLayout ffmpegCodecs depth geometry color render parallel)
+foreach(case formats layouts tiles roundTrip ffmpegLayout ffmpegCodecs depth geometry color render parallel)
   add_test(NAME pixel_${case} COMMAND test_pixel ${case})
   set_tests_properties(pixel_${case} PROPERTIES TIMEOUT 60)
 endforeach()

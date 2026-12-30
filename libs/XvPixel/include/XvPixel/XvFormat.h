@@ -12,6 +12,14 @@
 
 namespace xv {
 
+// How the bytes of a plane with tiles are ordered
+enum class XvTiling {
+    Rows,    // tiles from left to right, in a tile row by row
+    ZOrder,  // 2x2 tiles as a Z, then as a mirrored Z; the last row of tiles from left to right if it has no partner
+    Mt2110R, // MediaTek: 4 rows of the low 2 bits, then 4 rows of the high 8 bits, ...
+    Mt2110T, // the same, but a byte has the low bits of 4 samples below each other
+};
+
 // How a plane is stored: groups of `groupBytes` bytes that hold `groupSamples` columns.
 struct XvPlaneFormat {
     bool chroma = false; // has the size of the chroma planes, not that of the picture
@@ -20,16 +28,26 @@ struct XvPlaneFormat {
     int strideAlign = 1;
     int tileWidth = 0; // in bytes; 0 = not tiled
     int tileHeight = 0;
+    XvTiling tiling = XvTiling::Rows;
     bool lumaStride = false; // rows are as long as those of the first plane (IMC1 to IMC4)
+    int groupRows = 1;       // rows of luma that a group holds (2: blocks of 2x2 pixels)
+    // If the planes take turns (M420): of every `cycle` rows of the frame, this plane has `cycleRows` from `cycleFirst` on
+    int cycle = 0;
+    int cycleFirst = 0;
+    int cycleRows = 0;
 };
 
 // Where the samples of a component are. Sample i is in group i / bits.size() of its row, at
 // bit bits[i % bits.size()]. That describes planar, interleaved, packed and bit-packed
-// formats in the same way.
+// formats in the same way. For groups with two rows, `bits` has the first row and then the second.
 struct XvComponentFormat {
     int plane = -1; // -1: the format has no such component
     std::vector<int> bits;
-    bool secondHalf = false; // starts in the middle of the row (IMC2, IMC4)
+    bool secondHalf = false;  // starts in the middle of the row (IMC2, IMC4)
+    int depth = 0;            // if it has fewer bits than the format (alpha of Y410), otherwise 0
+    int lowCount = 0;         // so many of the lowest bits are not with the others (MIPI), but at `lowBits`
+    std::vector<int> lowBits{};
+    int columnStep = 1;       // 2: only every second column is stored (Y211)
 };
 
 // One way to store a YUV picture in a file.
@@ -47,6 +65,7 @@ struct XvFormat {
     std::vector<XvPlaneFormat> planes;
     std::array<XvComponentFormat, 4> components; // Y, U, V, A
     std::vector<std::pair<int, int>> ones;       // unused bits (first, count) of a group that are set to 1
+    bool bottomUp = false;                       // the last row comes first
 
     bool hasChroma() const { return components[1].plane >= 0; }
     bool hasAlpha() const { return components[3].plane >= 0; }
@@ -60,7 +79,10 @@ struct XvFormat {
 XVPIXEL_API std::span<const XvFormat> xvFormats();
 // By id or alias, in any case; nullptr if there is none
 XVPIXEL_API const XvFormat *xvFindFormat(std::string_view name);
-// The planar little endian format, for example 4:2:2 with 10 bit; nullptr if there is none
+// Names that also say that the values use the full range: yuvj420p of FFmpeg, J420 of VLC
+XVPIXEL_API bool xvMeansFullRange(std::string_view name);
+// The planar little endian format, for example 4:2:2 with 10 bit; nullptr if there is none.
+// Luma with alpha only exists with both in one plane.
 XVPIXEL_API const XvFormat *xvPlanarFormat(int log2ChromaW, int log2ChromaH, bool chroma, bool alpha, int depth);
 // The format with another bit depth: nv12 -> p010le, yuyv422 -> y210le. A planar format
 // is returned if the family has none with this depth.

@@ -21,7 +21,7 @@ std::string y4mTag(const XvFormat &f, XvChromaSite site)
         return {};
     const std::string deep = f.depth > 8 ? std::to_string(f.depth) : "";
     if (!f.hasChroma())
-        return f.depth == 14 ? "" : "mono" + deep;
+        return f.depth == 14 || f.hasAlpha() ? "" : "mono" + deep;
     if (f.hasAlpha())
         return f.id == "yuva444p" ? "444alpha" : "";
     const std::string sampling = f.sampling();

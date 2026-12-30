@@ -409,7 +409,11 @@ QWidget *Panel::buildFormat()
             m_format->setFormat(f == m_info.format ? nullptr : f);
         edited();
     });
-    connect(m_format, &FormatBox::formatChanged, this, &Panel::edited);
+    connect(m_format, &FormatBox::formatChanged, this, [this] {
+        if (m_format->isFullRange())
+            m_toRange->setCurrentIndex(m_toRange->findData(int(XvRange::Full)));
+        edited();
+    });
     connect(m_rounding, &QComboBox::activated, this, &Panel::edited);
     return group;
 }

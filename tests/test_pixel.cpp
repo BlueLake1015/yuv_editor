@@ -34,6 +34,17 @@ XvPicture noise(int w, int h, const XvFormat &f)
         for (int y = 0; p.hasPlane(c) && y < p.planeHeight(c); ++y)
             for (int x = 0; x < p.planeWidth(c); ++x)
                 p.row(c, y)[x] = uint16_t(random32() & unsigned(p.maxValue()));
+    // Only values that the format can store
+    for (int c = 0; c < 4; ++c)
+        for (int y = 0; p.hasPlane(c) && y < p.planeHeight(c); ++y) {
+            uint16_t *row = p.row(c, y);
+            if (const int bits = f.components[size_t(c)].depth)
+                for (int x = 0; x < p.planeWidth(c); ++x)
+                    row[x] = uint16_t((row[x] >> (f.depth - bits)) * p.maxValue() / ((1 << bits) - 1));
+            if (f.components[size_t(c)].columnStep == 2)
+                for (int x = 1; x < p.planeWidth(c); x += 2)
+                    row[x] = x + 1 < p.planeWidth(c) ? uint16_t((row[x - 1] + row[x + 1] + 1) / 2) : row[x - 1];
+        }
     return p;
 }
 
@@ -79,7 +90,10 @@ void formats()
     const std::pair<const char *, double> bits[] = {{"yuv420p", 12}, {"yuv420p10le", 24}, {"nv12", 12},    {"p010le", 24},
                                                     {"yuyv422", 16}, {"v210", 128.0 / 6}, {"nv15", 15},    {"xv30le", 32},
                                                     {"gray", 8},     {"yuv410p", 9},      {"y41p", 12},    {"yuva444p", 32},
-                                                    {"imc3", 16},    {"imc4", 12},        {"yuv444p10packed", 30}};
+                                                    {"imc3", 16},    {"imc4", 12},        {"yuv444p10packed", 30},
+                                                    {"m420", 12},    {"y211", 8},         {"mt2110t", 15}, {"nv15_4l4", 15},
+                                                    {"nv30", 30},    {"x0l2", 16},        {"yyyyuv420p10be", 15}, {"yyyyuv420", 12},
+                                                    {"ya8", 16},     {"av12", 20},        {"gray10mipi", 10}, {"uyv444p12be", 36}};
     for (const auto &[id, expected] : bits)
         CHECK(std::fabs(xvFindFormat(id)->bitsPerPixel() - expected) < 1e-9, "%s: %f", id, xvFindFormat(id)->bitsPerPixel());
 
@@ -89,18 +103,181 @@ void formats()
         {"yuyv422", 12, "y212le"},      {"uyvy422", 10, "v210"},         {"v210", 8, "uyvy422"},             {"v210", 12, "yuv422p12le"},
         {"vuyx", 10, "xv30le"},         {"vuyx", 12, "xv36le"},          {"nv15", 8, "nv12"},                {"nv15", 12, "p012le"},
         {"nv16", 10, "p210le"},         {"nv24", 12, "p412le"},          {"gray", 12, "gray12le"},           {"nv12_32l32", 10, "yuv420p10le"},
-        {"vuya", 10, "yuva444p10le"},   {"yvu420p", 10, "yvu420p10le"}};
+        {"vuya", 10, "yuva444p10le"},   {"yvu420p", 10, "yvu420p10le"},  {"ya8", 16, "ya16le"},              {"ya8", 10, "gray10le"},
+        {"uyva", 10, "yuva444p10le"},   {"uyva", 12, "y412le"},          {"y410le", 8, "uyva"},              {"gray10mipi", 8, "gray"},
+        {"nv12_4l4", 10, "nv15_4l4"},   {"p010_4l4", 8, "nv12_4l4"},     {"nv12_16l32s", 10, "mt2110t"},     {"nv30", 8, "nv24"},
+        {"yuv444p10msbbe", 12, "yuv444p12msbbe"}};
     for (const auto &[from, depth, to] : depths) {
         const XvFormat *f = xvFormatWithDepth(*xvFindFormat(from), depth);
         CHECK(f && f->id == to, "%s with %d bit is %s", from, depth, f ? f->id.c_str() : "nothing");
     }
+    CHECK(xvFindFormat("YUVJ420P")->id == "yuv420p" && xvFindFormat("y410")->hasAlpha() && !xvFindFormat("xv30")->hasAlpha());
+    CHECK(xvMeansFullRange("yuvJ422p") && xvMeansFullRange("J420") && !xvMeansFullRange("yuv420p") && !xvMeansFullRange("i420"));
+}
+
+// The bytes as the documents of the formats show them. A field is "Y01", component, row and column,
+// with "/n" without the n lowest bits and ":n" with n bits instead of 8; "-:n" are n bits that are 0, "+:n" are 1.
+// Fields go from the highest to the lowest bit of words with `word` bytes, little endian; 0 = big endian without words.
+void layouts()
+{
+    const std::tuple<const char *, int, int, int, const char *> cases[] = {
+        // Linux: Documentation/userspace-api/media/v4l/pixfmt-m420, -packed-yuv, -yuv-luma
+        {"m420", 4, 4, 1, "Y00 Y01 Y02 Y03 Y10 Y11 Y12 Y13 U00 V00 U01 V01 Y20 Y21 Y22 Y23 Y30 Y31 Y32 Y33 U10 V10 U11 V11"},
+        {"yyuv422", 2, 1, 1, "Y00 Y01 U00 V00"},
+        {"yuva444packed", 1, 1, 1, "Y00 U00 V00 A00"},
+        {"yuvx", 1, 1, 1, "Y00 U00 V00 +:8"},
+        {"yuv444packed12le", 1, 1, 2, "Y00:12 -:4 U00:12 -:4 V00:12 -:4"},
+        {"gray12msble", 1, 1, 2, "Y00:12 -:4"},
+        {"gray10packedbe", 4, 1, 1, "Y00/2 Y00:2 Y01/4:6 Y01:4 Y02/6:4 Y02:6 Y03/8:2 Y03"},
+        {"gray10mipi", 4, 1, 1, "Y00/2 Y01/2 Y02/2 Y03/2 Y03:2 Y02:2 Y01:2 Y00:2"},
+        {"gray12mipi", 2, 1, 1, "Y00/4 Y01/4 Y01:4 Y00:4"},
+        {"gray14mipi", 4, 1, 1, "Y00/6 Y01/6 Y02/6 Y03/6 Y01:2 Y00:6 Y02:4 Y01/2:4 Y03:6 Y02/4:2"},
+        {"gray10ipu3", 4, 1, 1, "Y00 Y01:6 Y00/8:2 Y02:4 Y01/6:4 Y03:2 Y02/4:6 Y03/2 -:216"},
+        // GStreamer: GRAY10_LE32, AV12, Y410, Y412
+        {"gray10le32", 3, 1, 4, "-:2 Y02:10 Y01:10 Y00:10"},
+        {"av12", 2, 2, 1, "Y00 Y01 Y10 Y11 U00 V00 A00 A01 A10 A11"},
+        {"y410le", 1, 1, 4, "A00/8:2 V00:10 Y00:10 U00:10"},
+        {"y412le", 1, 1, 2, "U00:12 -:4 Y00:12 -:4 V00:12 -:4 A00:12 -:4"},
+        {"y412be", 1, 1, 0, "U00:12 -:4 Y00:12 -:4 V00:12 -:4 A00:12 -:4"},
+        // drm_fourcc.h
+        {"nv30", 4, 1, 5, "Y03:10 Y02:10 Y01:10 Y00:10 V01:10 U01:10 V00:10 U00:10 V03:10 U03:10 V02:10 U02:10"},
+        {"yvu444p10msble", 1, 1, 2, "Y00:10 -:6 V00:10 -:6 U00:10 -:6"},
+        {"x0l0", 2, 2, 8, "+:2 Y11 -:2 V00 -:2 Y10 -:2 +:2 Y01 -:2 U00 -:2 Y00 -:2"},
+        {"y0l0", 2, 2, 8, "A11/7:1 A10/7:1 Y11 -:2 V00 -:2 Y10 -:2 A01/7:1 A00/7:1 Y01 -:2 U00 -:2 Y00 -:2"},
+        {"x0l2", 2, 2, 8, "+:2 Y11:10 V00:10 Y10:10 +:2 Y01:10 U00:10 Y00:10"},
+        {"y0l2", 2, 2, 8, "A11/9:1 A10/9:1 Y11:10 V00:10 Y10:10 A01/9:1 A00/9:1 Y01:10 U00:10 Y00:10"},
+        // RFC 4175
+        {"yyyyuv420", 2, 2, 0, "Y00 Y01 Y10 Y11 U00 V00"},
+        {"yyyyuv420p10be", 4, 2, 0, "Y00:10 Y01:10 Y10:10 Y11:10 U00:10 V00:10 Y02:10 Y03:10 Y12:10 Y13:10 U01:10 V01:10"},
+        {"yyyyuv420p12be", 2, 2, 0, "Y00:12 Y01:12 Y10:12 Y11:12 U00:12 V00:12"},
+        {"uyv444p10be", 4, 1, 0, "U00:10 Y00:10 V00:10 U01:10 Y01:10 V01:10 U02:10 Y02:10 V02:10 U03:10 Y03:10 V03:10"},
+        {"uyv444p12be", 2, 1, 0, "U00:12 Y00:12 V00:12 U01:12 Y01:12 V01:12"},
+        // fourcc.org
+        {"y211", 4, 1, 1, "Y00 U00 Y02 V00"},
+        {"cyuv", 2, 2, 1, "U10 Y10 V10 Y11 U00 Y00 V00 Y01"},
+        // FFmpeg; older versions do not have all of them
+        {"xv30be", 1, 1, 0, "+:2 V00:10 Y00:10 U00:10"},
+        {"v30xbe", 1, 1, 0, "V00:10 Y00:10 U00:10 -:2"},
+        {"y216be", 2, 1, 0, "Y00:16 U00:16 Y01:16 V00:16"},
+        {"yuv444p10msbbe", 1, 1, 0, "Y00:10 -:6 U00:10 -:6 V00:10 -:6"},
+        {"yuv444p12msbbe", 1, 1, 0, "Y00:12 -:4 U00:12 -:4 V00:12 -:4"}};
+    for (const auto &[id, w, h, word, fields] : cases) {
+        const XvFormat &f = *xvFindFormat(id);
+        const XvPicture picture = noise(w, h, f);
+        std::vector<bool> bits;
+        for (const char *p = fields; *p; p += *p == ' ') {
+            const char kind = *p++;
+            int count = 8, skip = 0;
+            unsigned value = kind == '+' ? ~0u : 0;
+            if (kind != '+' && kind != '-') {
+                value = picture.row(int(std::string_view("YUVA").find(kind)), p[0] - '0')[p[1] - '0'];
+                p += 2;
+            }
+            char *end = const_cast<char *>(p);
+            if (*end == '/')
+                skip = int(std::strtol(end + 1, &end, 10));
+            if (*end == ':')
+                count = int(std::strtol(end + 1, &end, 10));
+            p = end;
+            for (int bit = count - 1; bit >= 0; --bit)
+                bits.push_back(bit < 32 && (value >> skip >> bit & 1));
+        }
+        std::vector<uint8_t> expected(bits.size() / 8);
+        for (size_t i = 0; i < expected.size(); ++i) {
+            const size_t in = word ? i / size_t(word) * size_t(word) + size_t(word) - 1 - i % size_t(word) : i;
+            for (size_t bit = 0; bit < 8; ++bit)
+                expected[i] = uint8_t(expected[i] << 1 | int(bits[in * 8 + bit]));
+        }
+        const XvFrameLayout layout = xvFrameLayout(f, w, h);
+        CHECK(bits.size() % 8 == 0 && layout.size == expected.size(), "%s: %zu bytes, not %zu", id, layout.size, expected.size());
+        if (layout.size != expected.size())
+            continue;
+        std::vector<uint8_t> bytes(layout.size, 0xAA);
+        xvPack(picture, f, layout, bytes.data());
+        CHECK(bytes == expected, "writing %s", id);
+        CHECK(equal(xvUnpack(f, layout, w, h, expected.data()), picture), "reading %s", id);
+    }
+}
+
+// Where every sample is in the formats with tiles, computed in another way than in XvPack
+void tiles()
+{
+    const auto packed = [](const char *id, int w, int h, XvPicture &picture, XvFrameLayout &layout) {
+        const XvFormat &f = *xvFindFormat(id);
+        picture = noise(w, h, f);
+        layout = xvFrameLayout(f, w, h);
+        std::vector<uint8_t> bytes(layout.size);
+        xvPack(picture, f, layout, bytes.data());
+        return bytes;
+    };
+    XvPicture p;
+    XvFrameLayout l;
+    // The numbers of the tiles as in the documentation of V4L2_PIX_FMT_NV12MT; the last row has no partner
+    const int order[5][8] = {{0, 1, 6, 7, 8, 9, 14, 15}, {2, 3, 4, 5, 10, 11, 12, 13}, {16, 17, 22, 23, 24, 25, 30, 31},
+                             {18, 19, 20, 21, 26, 27, 28, 29}, {32, 33, 34, 35, 36, 37, 38, 39}};
+    std::vector<uint8_t> b = packed("nv12_64z32", 500, 150, p, l);
+    CHECK(l.size == 512 * 160 + 512 * 96 && l.planes[1].offset == 512 * 160);
+    bool good = true;
+    for (int y = 0; y < 150; ++y)
+        for (int x = 0; x < 500; ++x)
+            good &= b[size_t(order[y / 32][x / 64] * 2048 + y % 32 * 64 + x % 64)] == p.row(0, y)[x];
+    for (int y = 0; y < 75; ++y)
+        for (int x = 0; x < 500; ++x) { // three rows of tiles
+            const int tile = y / 32 == 2 ? 16 + x / 64 : order[y / 32][x / 64];
+            good &= b[l.planes[1].offset + size_t(tile * 2048 + y % 32 * 64 + x % 64)] == p.row(1 + x % 2, y)[x / 2];
+        }
+    CHECK(good, "nv12_64z32");
+
+    for (const bool below : {false, true}) {
+        b = packed(below ? "mt2110t" : "mt2110r", 70, 75, p, l);
+        CHECK(l.size == size_t(80 * 96 + 80 * 48) * 10 / 8);
+        good = true;
+        for (int c = 0; c < 3; ++c)
+            for (int y = 0; y < p.planeHeight(c); ++y)
+                for (int x = 0; x < p.planeWidth(c); ++x) {
+                    const int at = c ? 2 * x + c - 1 : x, rows = c ? 16 : 32, row = y % 4;
+                    const uint8_t *part = b.data() + l.planes[c > 0].offset + (y / rows * 5 + at / 16) * rows * 20 + y % rows / 4 * 80;
+                    const int high = part[16 + row * 16 + at % 16];
+                    const int low = below ? part[at % 16] >> row * 2 & 3 : part[row * 4 + at % 16 / 4] >> at % 4 * 2 & 3;
+                    good &= (high << 2 | low) == p.row(c, y)[x];
+                }
+        CHECK(good, "mt2110, %d", below);
+    }
+
+    b = packed("nv12_10be_8l128", 60, 140, p, l); // 75 bytes per row in 10 tiles of 8 bytes
+    CHECK(l.size == 80 * 256 + 80 * 128);
+    good = true;
+    for (int c = 0; c < 3; ++c)
+        for (int y = 0; y < p.planeHeight(c); ++y)
+            for (int x = 0; x < p.planeWidth(c); ++x) {
+                int value = 0;
+                for (int i = 0; i < 10; ++i) {
+                    const int bit = (c ? 2 * x + c - 1 : x) * 10 + i, byte = bit / 8;
+                    const size_t at = l.planes[c > 0].offset + size_t(y / 128 * 80 * 128 + byte / 8 * 1024 + y % 128 * 8 + byte % 8);
+                    value = value << 1 | (b[at] >> (7 - bit % 8) & 1);
+                }
+                good &= value == p.row(c, y)[x];
+            }
+    CHECK(good, "nv12_10be_8l128");
+
+    b = packed("nv12_8l128", 20, 130, p, l);
+    CHECK(l.size == 24 * 256 + 24 * 128 && b[1024 * 2 + 5 * 8 + 3] == p.row(0, 5)[19] && b[1024 * 3 + 1 * 8 + 2] == p.row(0, 129)[2]
+          && b[24 * 256 + 1024 + 64 * 8 + 1] == p.row(2, 64)[4]);
+    b = packed("p010_4l4", 10, 6, p, l); // a tile has 32 bytes
+    CHECK(l.size == 24 * 8 + 24 * 4);
+    const auto high = [&](size_t at) { return (b[at] | b[at + 1] << 8) >> 6; };
+    CHECK(high(32 + 3 * 8 + 4) == p.row(0, 3)[6] && high(3 * 32 + 8 + 2) == p.row(0, 5)[1] && high(24 * 8 + 32 + 2 * 8 + 2) == p.row(2, 2)[2]);
+    b = packed("nv15_4l4", 10, 6, p, l); // 20 bytes
+    CHECK(l.size == 15 * 8 + 15 * 4);
+    CHECK((b[20 + 2 * 5] | (b[20 + 2 * 5 + 1] & 3) << 8) == p.row(0, 2)[4] && (b[3 * 20 + 5 + 3] >> 6 | b[3 * 20 + 5 + 4] << 2) == p.row(0, 5)[3]
+          && (b[15 * 8 + 20 + 5 + 1] >> 2 | (b[15 * 8 + 20 + 5 + 2] & 15) << 6) == p.row(2, 1)[2]);
 }
 
 // Every format returns what was written, also with sizes that do not fit to its groups
 void roundTrip()
 {
     for (const XvFormat &f : xvFormats())
-        for (const auto &[w, h] : {std::pair{64, 48}, {50, 34}, {17, 13}, {1, 1}, {131, 70}})
+        for (const auto &[w, h] : {std::pair{64, 48}, {50, 34}, {17, 13}, {1, 1}, {131, 70}, {70, 291}})
             for (const XvRowOptions &rows : {XvRowOptions{}, XvRowOptions{.align = 64}, XvRowOptions{.align = 16, .sliceHeight = (h + 15) / 16 * 16}}) {
                 const XvPicture picture = noise(w, h, f);
                 const XvFrameLayout layout = xvFrameLayout(f, w, h, rows);
@@ -476,7 +653,7 @@ void parallel()
 
 int main(int argc, char **argv)
 {
-    return runCases({{"formats", formats}, {"roundTrip", roundTrip}, {"ffmpegLayout", ffmpegLayout}, {"ffmpegCodecs", ffmpegCodecs},
+    return runCases({{"formats", formats}, {"layouts", layouts}, {"tiles", tiles}, {"roundTrip", roundTrip}, {"ffmpegLayout", ffmpegLayout}, {"ffmpegCodecs", ffmpegCodecs},
                      {"depth", depth}, {"geometry", geometry}, {"color", color}, {"render", render}, {"parallel", parallel}},
                     argc > 1 ? argv[1] : "all");
 }
