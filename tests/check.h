@@ -37,6 +37,8 @@ inline int runCases(const std::map<std::string, std::function<void()>> &cases, c
             const int before = failures;
             test();
             std::printf("%-20s %s\n", key.c_str(), failures == before ? "ok" : "FAILED");
+            // A Debug build on Windows can lose this at the end while threads of XvParallel still run
+            std::fflush(stdout);
         }
     if (name != "all" && !cases.contains(name)) {
         std::printf("There is no test %s\n", name.c_str());
