@@ -187,6 +187,40 @@ private slots:
             QCOMPARE(frames[i], 10 + int(i % 5));
     }
 
+    // YUV files of every kind of storage: every frame, in order, with the right picture
+    void playingRaw()
+    {
+        MainWindow w;
+        w.show();
+        w.player()->setDropping(false);
+        for (const char *format : {"yuv420p", "nv12", "yuv420p10le", "p010le", "yuyv422", "v210", "gray", "nv15", "nv12_64z32", "mt2110t", "m420", "x0l2"}) {
+            QVERIFY(w.openMedia(clip("h264_bframes.mp4")) && waitFor(w, 0));
+            XvExportOptions o;
+            o.path = m_dir.filePath(QStringLiteral("play_320x192_25fps_%1.yuv").arg(QLatin1String(format))).toStdString();
+            o.last = 14;
+            o.settings.format = xvFindFormat(format);
+            QCOMPARE(w.exportTo(o), QString());
+            w.openPath(QString::fromStdString(o.path)); // the name says the size and the format
+            QVERIFY(waitFor(w, 0) && w.player()->source()->info().engine == XvEngine::Raw);
+            QCOMPARE(w.player()->source()->info().format->id, std::string(format));
+            std::vector<int> frames;
+            bool right = true;
+            const auto connection = connect(w.player(), &Player::frameShown, &w, [&] {
+                const ShownFrame &f = w.player()->shown();
+                right &= !f.image.isNull() && numberIn(f.source) == int(f.frame);
+                if (frames.empty() || frames.back() != int(f.frame)) // the last one is drawn again at the end
+                    frames.push_back(int(f.frame));
+            });
+            QElapsedTimer clock;
+            clock.start();
+            w.player()->play();
+            QVERIFY(QTest::qWaitFor([&] { return !w.player()->isPlaying(); }, 10000));
+            QVERIFY2(clock.elapsed() >= 14 * 40, format); // not faster than the frame rate
+            disconnect(connection);
+            QVERIFY2(right && frames.size() == 15 && frames.front() == 0 && frames.back() == 14 && std::is_sorted(frames.begin(), frames.end()), format);
+        }
+    }
+
     void editing()
     {
         MainWindow w;
