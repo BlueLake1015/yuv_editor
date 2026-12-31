@@ -51,6 +51,7 @@
     <ClInclude Include="..\libs\XvMedia\include\XvMedia\XvSource.h" />
     <ClInclude Include="..\libs\XvMedia\src\XvFFmpeg.h" />
     <ClInclude Include="..\libs\XvMedia\src\XvFile.h" />
+    <ClInclude Include="..\libs\XvMedia\src\XvMissing.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\libs\XvMedia\src\XvExporter.cpp" />

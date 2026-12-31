@@ -46,13 +46,16 @@ libVLC is used for the rest: discs, network streams, playlists, archives, camera
 to an exact frame, so it plays the video once and the decoded pictures are kept in a temporary file.
 **File > Import with libVLC** does this for a part of a video or with options of VLC. Please note:
 
-- It takes as long as the video. At a higher speed libVLC skips pictures without saying so,
-  so that this has to be chosen explicitly.
+- It takes as long as the video. At a higher speed libVLC may lose pictures, so that this has to be
+  chosen explicitly. The program then says how many are missing.
 - The temporary file is large: a minute of 1080p at 25 fps needs about 4.3 GB. The import ends when
   only 2 GB are left on the disk.
 - libVLC 3 does not say which colours a video has. HDR has to be set under **Source**.
-- The first or last picture can be missing if the computer is very busy during the import, and with
-  MPEG-2 the one before the last. For files, the program checks both ends again and adds what is missing.
+- On a very busy computer libVLC can lose pictures. The program compares the number with what libVLC has
+  decoded, plays the start or end of a file again if something is missing there, and says how many
+  frames are missing if that does not help.
+- Of transport streams and WMV files, libVLC itself leaves out one of the last two pictures. The program
+  cannot notice that. FFmpeg, which is used for these files otherwise, reads all of them.
 
 ### HDR
 

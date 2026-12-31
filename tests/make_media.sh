@@ -38,6 +38,7 @@ enc in8.yuv yuv420p vfr.mkv $fast -c:v libx264 -bf 2 -crf 12 -vf "select='not(mo
 enc in8.yuv yuv420p rgb.png -frames:v 1 -pix_fmt rgb24 &
 enc ya.yuv ya8 gray_alpha.png -frames:v 1 &
 "$ffmpeg" -nostdin -v error -y -f lavfi -i "sine=d=1" sound.wav &
+"$ffmpeg" -nostdin -v error -y -f lavfi -i "color=gray:s=320x192:r=10:d=3" -c:v mjpeg still.avi &
 wait
 "$ffmpeg" -nostdin -v error -y -display_rotation -90 -i h264_bframes.mp4 -c copy rotated.mp4
 # An edit list hides the frames before frame 20, which is no key frame

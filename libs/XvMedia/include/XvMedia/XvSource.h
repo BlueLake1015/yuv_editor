@@ -108,7 +108,7 @@ struct XvVlcOptions {
     std::string cacheDirectory;            // for the decoded pictures, empty = that for temporary files
     uint64_t keepFree = 2ull << 30;        // bytes that stay free on the disk
     double openTimeout = 20;               // seconds until the first picture has to be there
-    double speed = 1; // times real time. libVLC silently loses pictures when it is changed: only for a quick look
+    double speed = 1; // times real time. libVLC can lose pictures when it is changed; info().note says how many
     std::string extraOptions;              // options for libVLC, separated by spaces: ":network-caching=1000"
 };
 // Plays a file, disc, stream or device with libVLC once and stores all pictures in a temporary

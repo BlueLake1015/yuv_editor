@@ -1,6 +1,7 @@
 #include "XvFFmpeg.h"
 #include "XvFile.h"
 #include "XvMedia/XvSource.h"
+#include "XvMissing.h"
 
 #include <XvPixel/XvFormat.h>
 
@@ -21,11 +22,14 @@ typedef SSIZE_T ssize_t;
 
 #include <algorithm>
 #include <atomic>
+#include <cstdarg>
+#include <cstdint>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -102,19 +106,52 @@ constexpr Chroma Chromas[] = {
     {"I4CL", "I4CL", "yuv444p12le"}, {"I4FL", "I4FL", "yuv444p16le"}};
 constexpr const char *RgbChromas[] = {"RV32", "RV24", "RV16", "RV15", "RGB2", "RGBA", "BGRA", "ARGB", "RGBP", "GBRP", "G0AL", "G09L", "XY12"};
 
+// To recognize pictures without keeping them
+uint64_t hashOf(const std::vector<uint8_t> &bytes)
+{
+    uint64_t lanes[4] = {1, 2, 3, 4};
+    const auto mix = [](uint64_t &lane, uint64_t value) {
+        lane = (lane ^ value) * 0x9E3779B97F4A7C15ull;
+        lane ^= lane >> 29;
+    };
+    size_t i = 0;
+    for (; i + 32 <= bytes.size(); i += 32)
+        for (size_t k = 0; k < 4; ++k) {
+            uint64_t v;
+            std::memcpy(&v, bytes.data() + i + 8 * k, 8);
+            mix(lanes[k], v);
+        }
+    for (; i < bytes.size(); ++i)
+        mix(lanes[i % 4], bytes[i]);
+    for (size_t k = 1; k < 4; ++k)
+        mix(lanes[0], lanes[k]);
+    return lanes[0];
+}
+
+// A frame of the video
+struct Shown {
+    int64_t slot = 0; // the picture in the temporary file
+    uint64_t hash = 0;
+    bool same = false; // as the frame before
+};
+
+double secondsBetween(Clock::time_point from, Clock::time_point to) { return std::chrono::duration<double>(to - from).count(); }
+
 class Recorder {
 public:
     enum class Part {
         All,   // is written to a file
-        Start, // only the first pictures, for head()
-        End    // everything from the start time on, for tail()
+        Start, // only the first pictures, for edge()
+        End    // everything from the start time on; edge() has the last ones
     };
     Recorder(const XvVlcOptions &options, const XvProgressFunction &progress, Part part) : m_options(options), m_progress(progress), m_part(part) {}
     ~Recorder()
     {
         close();
-        if (m_vlc)
+        if (m_vlc) {
+            libvlc_log_unset(m_vlc);
             libvlc_release(m_vlc);
+        }
     }
 
     bool run(const std::string &location, const std::filesystem::path &file, std::string &error)
@@ -128,8 +165,9 @@ public:
         }
         std::vector<std::string> arguments = {"--no-audio",       "--no-spu",     "--no-osd",           "--no-video-title-show",
                                               "--no-drop-late-frames", "--no-skip-frames", "--deinterlace=0", "--quiet",
-                                              // With several threads libVLC does not wait for the last pictures
-                                              "--avcodec-threads=1", "--avcodec-hw=none",
+                                              // With several threads libVLC does not wait for the last pictures. In a
+                                              // hurry it leaves out pictures when the computer is busy.
+                                              "--avcodec-threads=1", "--avcodec-hw=none", "--no-avcodec-hurry-up",
                                               // When reading is late, libVLC throws away what it has: read far ahead
                                               "--file-caching=5000", "--disc-caching=5000", "--clock-jitter=60000"};
         std::istringstream extra(m_options.extraOptions);
@@ -143,6 +181,7 @@ public:
             error = "libVLC cannot be started. Are its plugins there, and are the options right?";
             return false;
         }
+        libvlc_log_set(m_vlc, onLog, this);
 
         std::error_code failed;
         const bool local = location.find("://") == std::string::npos;
@@ -183,16 +222,18 @@ public:
     const XvFormat *format() const { return m_format; }
     int width() const { return m_width; }
     int height() const { return m_height; }
-    int64_t frames() const { return m_frames; }
     bool fullRange() const { return m_fullRange; }
     bool diskFull() const { return m_diskFull; }
     XvRational rate() const { return m_rate; }
     const std::string &codec() const { return m_codec; }
-    // The first pictures as they are in the file. Before them, the file has space for one more.
-    const std::vector<std::vector<uint8_t>> &head() const { return m_head; }
-    const std::deque<std::vector<uint8_t>> &tail() const { return m_tail; } // the last ones
+    // Only after run():
+    const std::vector<Shown> &shown() const { return m_shown; }
+    const std::vector<size_t> &doubts() const { return m_doubts; } // after these frames came the same picture, perhaps only a repetition
+    const std::deque<std::vector<uint8_t>> &edge() const { return m_edge; } // the first or the last pictures, not with Part::All
     bool playedToEnd() const { return m_ended && !m_canceled && !m_stopped && !m_enough && !m_diskFull; }
-    static constexpr size_t EdgeSize = 6;
+    std::optional<int64_t> expected() const { return m_expected; } // how many frames there should be, if that is known
+    bool tooSlow() const { return m_late > 0 || m_resets > 0; } // libVLC has reported it
+    static constexpr size_t EdgeSize = 8;
 
 private:
     // Takes over the media
@@ -203,6 +244,8 @@ private:
             libvlc_media_add_option(media, (":start-time=" + std::to_string(m_options.start)).c_str());
         for (const std::string &o : m_mediaOptions)
             libvlc_media_add_option(media, o.c_str());
+        if (m_part != Part::Start) // see showRest()
+            libvlc_media_add_option(media, ":play-and-pause");
         m_player = libvlc_media_player_new_from_media(media);
         libvlc_video_set_callbacks(m_player, onLock, nullptr, onDisplay, this);
         libvlc_video_set_format_callbacks(m_player, onFormat, nullptr);
@@ -218,6 +261,12 @@ private:
         while (!m_ended && !m_diskFull) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             const int64_t frames = m_frames;
+            if (libvlc_media_player_get_state(m_player) == libvlc_Paused) { // at the end
+                m_ended = true;
+                if (frames > 0 && !m_enough)
+                    showRest();
+                break;
+            }
             if (!frames && std::chrono::duration<double>(Clock::now() - begin).count() > m_options.openTimeout) {
                 m_timedOut = true;
                 break;
@@ -240,6 +289,38 @@ private:
         m_finished = !m_ended; // after the end, nothing is missing; otherwise the rest is not wanted
         libvlc_media_player_stop(m_player);
         m_finished = false;
+        libvlc_media_stats_t stats{}; // only up to date after the stop
+        if (m_part == Part::All && m_options.start <= 0 && playedToEnd() && libvlc_media_get_stats(m_media, &stats))
+            m_expected = expectedFrames(stats.i_decoded_video, m_frames, m_late, int64_t(m_doubts.size()), tooSlow());
+    }
+
+    // At its end libVLC would close its output even if the last picture still waits there for its time. So it
+    // makes a pause instead, in which the pictures that are left can be shown one by one.
+    void showRest()
+    {
+        m_held = true;
+        const auto begin = Clock::now();
+        int64_t frames = m_frames, repeated = m_doubtCount;
+        // A step without a new picture shows the last one again. After some of these there is nothing left.
+        for (int steps = 0; steps < 6 || m_doubtCount - repeated < 5; ++steps) {
+            if (secondsBetween(begin, Clock::now()) > 8)
+                break;
+            libvlc_media_player_next_frame(m_player);
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            if (m_frames != frames) {
+                frames = m_frames;
+                repeated = m_doubtCount;
+                steps = 0;
+            }
+        }
+    }
+
+    static void onLog(void *self, int, const libvlc_log_t *, const char *format, va_list)
+    {
+        if (std::strstr(format, "dropping frame"))
+            ++static_cast<Recorder *>(self)->m_late;
+        else if (std::strstr(format, "ES_OUT_RESET_PCR called"))
+            ++static_cast<Recorder *>(self)->m_resets;
     }
 
     void close()
@@ -340,10 +421,21 @@ private:
     {
         if (m_finished || m_diskFull || m_enough)
             return;
-        // libVLC shows a picture again if the next one takes longer than 80 ms
         const auto now = Clock::now();
-        if (m_frames > 0 && now - m_stored > std::chrono::milliseconds(70) && m_picture == m_last)
-            return;
+        const double sinceCall = secondsBetween(m_called, now), sinceStored = secondsBetween(m_stored, now);
+        const uint64_t hash = hashOf(m_picture);
+        const bool same = m_frames > 0 && hash == m_shown.back().hash;
+        m_called = now;
+        // libVLC shows a picture again if no other one has come for about 80 ms. With few frames per second it always
+        // does, but the next frame comes when it is due, even if it looks the same.
+        if (same && (m_held || sinceCall > 0.055)) {
+            const double interval = 1 / std::max(m_rate.value(), 0.01);
+            if (m_held || interval < 0.081 || sinceStored < 0.9 * interval) {
+                m_doubts.push_back(m_shown.size() - 1);
+                ++m_doubtCount;
+                return;
+            }
+        }
         m_stored = now;
         const std::vector<uint8_t> *bytes = &m_picture;
         if (m_isRgb) {
@@ -360,19 +452,15 @@ private:
             xvPack(picture, *m_format, m_layout, m_packed.data());
             bytes = &m_packed;
         }
-        if (m_head.size() < EdgeSize)
-            m_head.push_back(*bytes);
-        m_tail.push_back(*bytes);
-        if (m_tail.size() > EdgeSize)
-            m_tail.pop_front();
         if (m_part != Part::All) {
-            m_enough = m_part == Part::Start && m_head.size() == EdgeSize;
-            m_last = m_picture;
+            m_edge.push_back(*bytes);
+            if (m_edge.size() > EdgeSize)
+                m_edge.pop_front();
+            m_shown.push_back({-1, hash, same});
             ++m_frames;
+            m_enough = m_part == Part::Start && m_edge.size() == EdgeSize;
             return;
         }
-        if (m_frames == 0)
-            m_out.seekp(std::streamoff(bytes->size()));
         std::error_code failed;
         if (m_frames % 16 == 0) {
             const auto space = std::filesystem::space(m_path.parent_path(), failed);
@@ -386,7 +474,7 @@ private:
             m_diskFull = true;
             return;
         }
-        m_last = m_picture;
+        m_shown.push_back({m_frames, hash, same});
         ++m_frames;
         // libVLC's own option for the end discards pictures that it has not shown yet
         m_enough = m_options.duration > 0 && double(m_frames) >= m_options.duration * m_rate.value() - 0.01;
@@ -395,8 +483,10 @@ private:
     const XvVlcOptions &m_options;
     const XvProgressFunction m_progress;
     const Part m_part;
-    std::vector<std::vector<uint8_t>> m_head;
-    std::deque<std::vector<uint8_t>> m_tail;
+    std::vector<Shown> m_shown;
+    std::vector<size_t> m_doubts;
+    std::deque<std::vector<uint8_t>> m_edge;
+    std::optional<int64_t> m_expected;
     std::vector<std::string> m_mediaOptions;
     std::filesystem::path m_path;
     std::ofstream m_out;
@@ -404,7 +494,8 @@ private:
     libvlc_media_t *m_media = nullptr;
     libvlc_media_player_t *m_player = nullptr;
 
-    std::atomic<bool> m_ended{false}, m_finished{false}, m_diskFull{false}, m_enough{false};
+    std::atomic<bool> m_ended{false}, m_finished{false}, m_diskFull{false}, m_enough{false}, m_held{false};
+    std::atomic<int64_t> m_doubtCount{0}, m_late{0}, m_resets{0};
     bool m_canceled = false, m_stopped = false, m_timedOut = false;
     std::atomic<int64_t> m_frames{0};
 
@@ -415,14 +506,16 @@ private:
     int m_width = 0, m_height = 0;
     XvRational m_rate;
     std::string m_codec;
-    std::vector<uint8_t> m_picture, m_last, m_packed;
-    Clock::time_point m_stored{};
+    std::vector<uint8_t> m_picture, m_packed;
+    Clock::time_point m_called{}, m_stored{};
     XvFrameConverter m_converter;
 };
 
 class VlcSource final : public XvSource {
 public:
-    VlcSource(XvSourceInfo info, std::shared_ptr<CacheFile> cache, int64_t offset) : m_cache(std::move(cache)), m_offset(offset)
+    // The picture of frame i is the one at slots[i] in the file
+    VlcSource(XvSourceInfo info, std::shared_ptr<CacheFile> cache, std::shared_ptr<const std::vector<int64_t>> slots)
+        : m_cache(std::move(cache)), m_slots(std::move(slots))
     {
         m_info = std::move(info);
     }
@@ -435,16 +528,22 @@ public:
         raw.height = m_info.height;
         raw.frameRate = m_info.frameRate;
         raw.color = m_info.color;
-        raw.offset = m_offset;
         m_raw = xvOpenRaw(fromPath(m_cache->path), raw, error);
         return m_raw != nullptr;
     }
 
-    XvPicture read(int64_t frame, std::string &error) override { return m_raw->read(frame, error); }
+    XvPicture read(int64_t frame, std::string &error) override
+    {
+        if (frame < 0 || frame >= int64_t(m_slots->size())) {
+            error = "There is no frame " + std::to_string(frame);
+            return {};
+        }
+        return m_raw->read((*m_slots)[size_t(frame)], error);
+    }
 
     std::unique_ptr<XvSource> clone(std::string &error) const override
     {
-        auto copy = std::make_unique<VlcSource>(m_info, m_cache, m_offset);
+        auto copy = std::make_unique<VlcSource>(m_info, m_cache, m_slots);
         if (!copy->openCache(error))
             return nullptr;
         return copy;
@@ -452,52 +551,77 @@ public:
 
 private:
     std::shared_ptr<CacheFile> m_cache; // first: the file is closed before it is deleted
-    int64_t m_offset;
+    std::shared_ptr<const std::vector<int64_t>> m_slots;
     std::unique_ptr<XvSource> m_raw;
 };
 
-// On a busy computer, libVLC may discard the first or the last picture: it empties its output when
-// it has read enough in advance and at the end, even if a picture still waits there to be shown.
-// The others always come. So both ends of a file are played again and what is missing is added.
-struct Added {
-    int before = 0, after = 0;
-};
-Added addLostEdges(const std::string &location, const XvVlcOptions &options, const Recorder &recorder, const std::filesystem::path &file)
+// Makes the list of the frames complete as far as possible. The result is how many are missing after that.
+int64_t complete(const std::string &location, const XvVlcOptions &options, const Recorder &recorder, const std::filesystem::path &file,
+                 std::vector<Shown> &shown)
 {
-    Added added;
-    std::error_code failed;
-    if (options.speed != 1 || recorder.frames() < 2 || recorder.diskFull() || location.find("://") != std::string::npos
-        || !std::filesystem::exists(toPath(location), failed))
-        return added;
-    const auto write = [&](const std::vector<uint8_t> &picture, bool atEnd) {
-        std::fstream out(file, std::ios::binary | std::ios::in | std::ios::out);
-        out.seekp(0, atEnd ? std::ios::end : std::ios::beg);
-        out.write(reinterpret_cast<const char *>(picture.data()), std::streamsize(picture.size()));
-        out.close();
-        return bool(out);
-    };
-    XvVlcOptions again = options;
-    again.duration = 0;
-    std::string ignored;
-    for (int look = 0; look < 2 && options.start <= 0 && !added.before; ++look) {
-        Recorder start(again, {}, Recorder::Part::Start);
-        if (start.run(location, {}, ignored) && start.head().size() > 1 && start.format() == recorder.format()
-            && start.head()[0] != recorder.head()[0] && start.head()[1] == recorder.head()[0])
-            added.before = write(start.head()[0], false);
-    }
-    if (recorder.playedToEnd()) {
-        again.start = std::max(options.start + double(recorder.frames()) / std::max(recorder.rate().value(), 1.0) - 1.5, 0.0);
-        Recorder end(again, {}, Recorder::Part::End);
-        if (end.run(location, {}, ignored) && end.format() == recorder.format()) {
-            const auto &tail = end.tail();
-            size_t at = tail.size();
-            while (at > 0 && tail[at - 1] != recorder.tail().back())
-                --at;
-            for (; at > 0 && at < tail.size() && write(tail[at], true); ++at)
-                ++added.after;
+    const std::optional<int64_t> expected = recorder.expected();
+    const auto missing = [&] { return expected ? *expected - int64_t(shown.size()) : 0; };
+
+    // Repetitions that were none, where the picture stands still
+    if (missing() > 0) {
+        std::vector<size_t> take;
+        const std::vector<size_t> &doubts = recorder.doubts();
+        for (size_t k = doubts.size(); k-- > 0 && int64_t(take.size()) < missing();)
+            if (const size_t i = doubts[k]; shown[i].same || (i + 1 < shown.size() && shown[i + 1].same) || shown.size() == 1)
+                take.push_back(i);
+        for (const size_t i : take) { // from the end on, so that the numbers stay right
+            Shown again = shown[i];
+            again.same = true;
+            shown.insert(shown.begin() + std::ptrdiff_t(i) + 1, again);
         }
     }
-    return added;
+    // Frames that were only repetitions
+    for (size_t i = shown.size(); i-- > 1 && missing() < 0;)
+        if (shown[i].same)
+            shown.erase(shown.begin() + std::ptrdiff_t(i));
+
+    // On a busy computer, libVLC may lose a picture at the start, rarely at the end: play that part again
+    std::error_code failed;
+    if (options.speed != 1 || shown.size() < 2 || recorder.diskFull() || location.find("://") != std::string::npos
+        || !std::filesystem::exists(toPath(location), failed))
+        return std::max<int64_t>(missing(), 0);
+    int64_t slots = int64_t(recorder.shown().size());
+    const auto playAgain = [&](Recorder::Part part) {
+        XvVlcOptions again = options;
+        again.duration = 0;
+        if (part == Recorder::Part::End)
+            again.start = std::max(options.start + double(shown.size()) / std::max(recorder.rate().value(), 1.0) - 1.5, 0.0);
+        Recorder other(again, {}, part);
+        std::string ignored;
+        if (!other.run(location, {}, ignored) || other.format() != recorder.format() || other.width() != recorder.width() || other.height() != recorder.height())
+            return;
+        const bool atStart = part == Recorder::Part::Start;
+        const size_t count = std::min(shown.size(), Recorder::EdgeSize + 4), first = atStart ? 0 : shown.size() - count;
+        std::vector<uint64_t> have, theirs;
+        for (size_t i = 0; i < count; ++i)
+            have.push_back(shown[first + i].hash);
+        const std::vector<Shown> &all = other.shown();
+        for (size_t i = 0; i < other.edge().size(); ++i)
+            theirs.push_back(all[(atStart ? 0 : all.size() - other.edge().size()) + i].hash);
+        const auto found = findMissing(have, theirs, atStart);
+        for (size_t k = found.size(); k-- > 0;) {
+            if (expected && missing() <= 0)
+                break;
+            const std::vector<uint8_t> &picture = other.edge()[found[k].second];
+            std::ofstream out(file, std::ios::binary | std::ios::app);
+            out.write(reinterpret_cast<const char *>(picture.data()), std::streamsize(picture.size()));
+            out.close();
+            if (!out)
+                return;
+            shown.insert(shown.begin() + std::ptrdiff_t(first + found[k].first), {slots++, theirs[found[k].second], false});
+        }
+    };
+    if (options.start <= 0)
+        for (int look = 0; look < 3 && (expected ? missing() > 0 : look < 2); ++look)
+            playAgain(Recorder::Part::Start);
+    if (expected && missing() > 0)
+        playAgain(Recorder::Part::End);
+    return std::max<int64_t>(missing(), 0);
 }
 
 } // namespace
@@ -516,7 +640,8 @@ std::unique_ptr<XvSource> xvOpenVlc(const std::string &location, const XvVlcOpti
     Recorder recorder(options, progress, Recorder::Part::All);
     if (!recorder.run(location, cache->path, error))
         return nullptr;
-    const Added added = addLostEdges(location, options, recorder, cache->path);
+    std::vector<Shown> shown = recorder.shown();
+    const int64_t missing = complete(location, options, recorder, cache->path, shown);
     XvSourceInfo info;
     info.path = location;
     info.engine = XvEngine::LibVlc;
@@ -526,13 +651,21 @@ std::unique_ptr<XvSource> xvOpenVlc(const std::string &location, const XvVlcOpti
     info.width = recorder.width();
     info.height = recorder.height();
     info.frameRate = recorder.rate();
-    info.frameCount = recorder.frames() + added.before + added.after;
+    info.frameCount = int64_t(shown.size());
     if (recorder.fullRange())
         info.color.range = XvRange::Full;
     if (recorder.diskFull())
         info.note = "The disk is almost full. Only the first " + std::to_string(info.frameCount) + " frames were imported.";
-    const auto offset = int64_t(added.before ? 0 : recorder.head().front().size());
-    auto source = std::make_unique<VlcSource>(info, cache, offset);
+    else if (missing > 0)
+        info.note = (missing == 1 ? "1 frame is missing" : std::to_string(missing) + " frames are missing")
+            + (options.speed != 1 ? std::string(" because of the higher speed.")
+                                  : std::string(", because the computer was too busy during the import. Importing the video again may help."));
+    else if (!recorder.expected() && recorder.tooSlow())
+        info.note = "Some frames are probably missing, because the computer or the source was too slow.";
+    const auto slots = std::make_shared<std::vector<int64_t>>();
+    for (const Shown &frame : shown)
+        slots->push_back(frame.slot);
+    auto source = std::make_unique<VlcSource>(info, cache, slots);
     if (!source->openCache(error))
         return nullptr;
     return source;

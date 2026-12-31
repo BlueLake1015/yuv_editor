@@ -24,6 +24,9 @@
     <ClInclude Include="..\libs\XvMedia\src\XvFile.h">
       <Filter>Header files</Filter>
     </ClInclude>
+    <ClInclude Include="..\libs\XvMedia\src\XvMissing.h">
+      <Filter>Header files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\libs\XvMedia\src\XvExporter.cpp">

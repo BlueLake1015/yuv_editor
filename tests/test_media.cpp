@@ -1,5 +1,6 @@
 // Tests of XvMedia. The clips show their frame number as a pattern, see picture().
 
+#include "../libs/XvMedia/src/XvMissing.h"
 #include "check.h"
 
 #include <XvMedia/XvExporter.h>
@@ -406,6 +407,42 @@ void vlc(const char *name)
         }
 }
 
+// A picture that stands still, with so few frames per second that libVLC repeats them itself
+void vlcStill()
+{
+    std::string error;
+    const auto source = xvOpenVlc(at("still.avi"), {}, {}, error);
+    CHECK(source && source->info().frameCount == 30 && source->info().frameRate == (XvRational{10, 1}), "%d frames %s",
+          source ? int(source->info().frameCount) : -1, error.c_str());
+    if (source)
+        CHECK(source->read(29, error).isValid() && source->info().note.empty(), "%s", source->info().note.c_str());
+}
+
+void missing()
+{
+    using List = std::vector<uint64_t>;
+    using Found = std::vector<std::pair<size_t, size_t>>;
+    // The start: the first or second picture is missing, or none
+    CHECK(findMissing({2, 3, 4, 5}, {1, 2, 3, 4}, true) == (Found{{0, 0}}));
+    CHECK(findMissing({1, 3, 4, 5}, {1, 2, 3, 4}, true) == (Found{{1, 1}}));
+    CHECK(findMissing({3, 4, 5, 6}, {1, 2, 3, 4}, true) == (Found{{0, 0}, {0, 1}}));
+    CHECK(findMissing({1, 2, 3, 4}, {1, 2, 3, 4}, true).empty());
+    CHECK(findMissing({1, 2, 3, 4}, {1, 3, 4, 5}, true).empty());                 // the other one lacks it
+    CHECK(findMissing({1, 3, 4, 5}, {2, 3, 4, 5}, true).empty());                 // before or after 1? Not certain
+    CHECK(findMissing({1, 2, 3}, {7, 8, 9}, true).empty() && findMissing(List{}, {1, 2}, true).empty());
+    // The end; the lists begin at different places
+    CHECK(findMissing({5, 6, 7, 8}, {6, 7, 8, 9}, false) == (Found{{4, 3}}));
+    CHECK(findMissing({5, 6, 7, 9}, {6, 7, 8, 9}, false) == (Found{{3, 2}}));
+    CHECK(findMissing({5, 6, 7, 8}, {7, 8}, false).empty() && findMissing({5, 6, 7, 8}, {3, 4, 5, 6, 7, 8}, false).empty());
+    // libVLC's counter: packets, pictures and the end
+    CHECK(expectedFrames(201, 100, 0, 0, false) == 100 && expectedFrames(201, 99, 0, 0, false) == 100 && expectedFrames(201, 104, 0, 0, false) == 100);
+    CHECK(expectedFrames(200, 99, 0, 0, false) == 99);    // a packet without a picture
+    CHECK(expectedFrames(301, 100, 0, 0, false) == 100);  // two fields per picture
+    CHECK(!expectedFrames(251, 100, 0, 0, false));        // something else
+    CHECK(expectedFrames(175, 74, 26, 0, true) == 100);   // 26 packets thrown away
+    CHECK(expectedFrames(61, 1, 0, 35, false) == 30 && !expectedFrames(0, 0, 0, 0, false));
+}
+
 void vlcOptions()
 {
     std::string error;
@@ -443,7 +480,8 @@ void vlcOptions()
     CHECK(source && source->info().frameCount >= 10 && source->info().frameCount < Count, "%s", error.c_str());
     o.speed = 8;
     source = xvOpenVlc(at("h264_bframes.mp4"), o, {}, error);
-    CHECK(source && source->info().frameCount > Count / 2, "%s", error.c_str());
+    CHECK(source && source->info().frameCount > Count / 2 && (source->info().frameCount == Count) == source->info().note.empty(), "%d frames, %s",
+          source ? int(source->info().frameCount) : -1, source ? source->info().note.c_str() : error.c_str());
     o.speed = 1;
     source = xvOpenVlc(at("h264_bframes.mp4"), o, [](const XvProgress &) { return XvContinue::Cancel; }, error);
     CHECK(!source && files() == 0);
@@ -485,7 +523,7 @@ int main(int argc, char **argv)
     fs::create_directories(scratch);
     const int result = runCases({{"seeking", seeking}, {"info", info}, {"damaged", damaged}, {"raw", raw}, {"names", names}, {"exporting", exporting},
                                  {"vlc_h264", [] { vlc("h264_bframes.mp4"); }}, {"vlc_hevc", [] { vlc("hevc10.mkv"); }},
-                                 {"vlc_prores", [] { vlc("prores.mov"); }}, {"vlc_mjpeg", [] { vlc("mjpeg.avi"); }}, {"vlcOptions", vlcOptions}, {"fallback", fallback}},
+                                 {"vlc_prores", [] { vlc("prores.mov"); }}, {"vlc_mjpeg", [] { vlc("mjpeg.avi"); }}, {"vlcStill", vlcStill}, {"missing", missing}, {"vlcOptions", vlcOptions}, {"fallback", fallback}},
                                 argv[1]);
     std::error_code ignored;
     fs::remove_all(scratch, ignored);

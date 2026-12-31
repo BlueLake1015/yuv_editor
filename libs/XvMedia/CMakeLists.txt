@@ -6,7 +6,7 @@ add_library(XvMedia SHARED
   src/XvExporter.cpp
   src/XvFFmpeg.h
   src/XvFFmpegSource.cpp
-  src/XvFile.h
+  src/XvFile.h src/XvMissing.h
   src/XvFrameConverter.cpp
   src/XvRawSource.cpp
   src/XvSource.cpp
