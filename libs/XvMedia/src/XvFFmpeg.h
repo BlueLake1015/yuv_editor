@@ -50,4 +50,12 @@ XvColorInfo xvColorOf(const AVFrame &frame);
 // By 0 to 3 quarter turns clockwise
 XvPicture xvRotated(const XvPicture &picture, int quarterTurns);
 
+// How a file wants its pictures to be shown: first mirrored (left and right exchanged), then turned
+struct XvOrientation {
+    bool mirrored = false;
+    int turns = 0; // quarter turns clockwise
+};
+XvOrientation xvOrientationOf(const int32_t *displayMatrix);
+XvPicture xvOriented(const XvPicture &picture, XvOrientation orientation);
+
 } // namespace xv

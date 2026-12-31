@@ -110,10 +110,11 @@ struct Clip {
 };
 const Clip Clips[] = {{"h264_bframes.mp4", Count, "yuv420p"},   {"h264_opengop.mkv", Count, "yuv420p"}, {"h264.ts", Count, "yuv420p"},
                       {"hevc10.mkv", Count, "yuv420p10le"},     {"mpeg2.ts", Count, "yuv420p"},         {"mpeg2.vob", Count, "yuv420p"},
-                      {"mpeg4.avi", Count, "yuv420p", false},   {"raw.h264", Count, "yuv420p", false},  {"vp9.webm", Count, "yuv420p"},
+                      {"mpeg4.avi", Count, "yuv420p"},          {"raw.h264", Count, "yuv420p", false},  {"vp9.webm", Count, "yuv420p"},
                       {"prores.mov", Count, "yuv422p10le"},     {"ffv1_444p12.mkv", Count, "yuv444p12le"}, {"mjpeg.avi", Count, "yuv420p"},
                       {"wmv2.asf", Count, "yuv420p"},           {"y4m10.y4m", Count, "yuv420p10le"},    {"gray.mkv", Count, "gray"},
-                      {"vfr.mkv", Count / 2, "yuv420p"},        {"flv.flv", Count, "yuv420p"},          {"cut.mp4", 62, "yuv420p"}};
+                      {"vfr.mkv", Count / 2, "yuv420p"},        {"flv.flv", Count, "yuv420p"},          {"cut.mp4", 62, "yuv420p"},
+                      {"h264.mxf", Count, "yuv420p", false},    {"hidden.ivf", Count, "yuv420p"}};
 
 // Every frame is found, no matter from where
 void seeking()
@@ -154,6 +155,226 @@ void seeking()
     }
 }
 
+// Reads frames forwards, anywhere and backwards. shows(i) is the number that frame i has to show.
+template <class Shows>
+void readAll(const char *name, XvSource &source, const Shows &shows)
+{
+    const int count = int(source.info().frameCount);
+    std::vector<int> order;
+    for (int i = 0; i < count; ++i)
+        order.push_back(i);
+    std::mt19937 random(5);
+    for (int i = 0; i < 40; ++i)
+        order.push_back(int(random() % unsigned(count)));
+    for (int i = count - 1; i > count - 25 && i >= 0; --i)
+        order.push_back(i);
+    std::string error;
+    for (const int i : order) {
+        const XvPicture p = source.read(i, error);
+        const int shown = p.isValid() ? numberIn(p) : -1;
+        CHECK(shown == shows(i), "%s: frame %d shows %d instead of %d %s", name, i, shown, shows(i), error.c_str());
+    }
+}
+
+// Recordings that were put together, where the time starts again: every frame is there
+void joined()
+{
+    for (const auto &[name, count] : {std::pair{"joined.ts", 2 * Count}, std::pair{"joined.vob", 3 * Count}}) {
+        std::string error;
+        const auto source = xvOpenFFmpeg(at(name), {}, error);
+        CHECK(source && source->info().frameCount == count, "%s: %d frames %s", name, source ? int(source->info().frameCount) : -1, error.c_str());
+        if (!source)
+            continue;
+        CHECK(source->info().frameRate == (XvRational{25, 1}) && !source->info().variableFrameRate && source->info().note.empty());
+        readAll(name, *source, [](int i) { return i % Count; });
+        const auto copy = source->clone(error); // jumps into the second part at once
+        CHECK(copy && numberIn(copy->read(Count + 42, error)) == 42, "%s", name);
+    }
+}
+
+// Recordings that begin in the middle: the first frames cannot be decoded and are left out
+void cutStart()
+{
+    for (const char *name : {"h264.ts", "mpeg2.ts"}) {
+        const std::vector<char> bytes = contentOf(at(name));
+        const std::string path = temporary(std::string("begins_late_") + name);
+        const size_t from = bytes.size() * 35 / 100 / 188 * 188;
+        std::ofstream(path, std::ios::binary).write(bytes.data() + from, std::streamsize(bytes.size() - from));
+        std::string error;
+        const auto source = xvOpenFFmpeg(path, {}, error);
+        const int first = source ? numberIn(source->read(0, error)) : -1;
+        CHECK(first > 10 && first < 70 && source->info().frameCount == Count - first, "%s begins with %d, %d frames %s", name, first,
+              source ? int(source->info().frameCount) : -1, error.c_str());
+        if (source)
+            readAll(name, *source, [&](int i) { return first + i; });
+        removeFile(path);
+    }
+}
+
+// AVI leaves frames out. Each picture stays until the time of the next one.
+void dropped()
+{
+    std::string error;
+    const auto source = xvOpenFFmpeg(at("dropped.avi"), {}, error);
+    CHECK(source && source->info().frameCount == 70 && source->info().variableFrameRate, "%d frames %s", source ? int(source->info().frameCount) : -1, error.c_str());
+    for (int i = 0; source && i < 70; ++i) {
+        const int number = numberIn(source->read(i, error));
+        CHECK(std::lround(source->timeOf(i) * 25) == number, "frame %d shows %d at %f s", i, number, source->timeOf(i));
+    }
+}
+
+// This codec only stores what changes, but every packet is called a key frame
+void falseKeys()
+{
+    std::string error;
+    const auto source = xvOpenFFmpeg(at("rpza.mov"), {}, error);
+    CHECK(source && source->info().frameCount == Count, "%s", error.c_str());
+    if (!source)
+        return;
+    std::vector<XvPicture> all;
+    for (int i = 0; i < Count; ++i)
+        all.push_back(source->read(i, error));
+    for (const int i : {50, 97, 3, 64}) {
+        const auto copy = source->clone(error);
+        const XvPicture p = copy ? copy->read(i, error) : XvPicture();
+        CHECK(p.isValid() && numberIn(p) == i && difference(p, all[size_t(i)]) == 0, "frame %d", i);
+    }
+}
+
+void palettes()
+{
+    std::string error;
+    const auto check = [](const char *name, const XvPicture &p, int x, double r, double g, double b) {
+        const double luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255, unit = p.maxValue() == 1023 ? 4 : 1;
+        const double wanted[3] = {(16 + 219 * luma) * unit, (128 + 224 * (b / 255 - luma) / 1.8556) * unit, (128 + 224 * (r / 255 - luma) / 1.5748) * unit};
+        for (int c = 0; c < 3; ++c)
+            CHECK(std::fabs(p.sample(c, x, 100) - wanted[c]) < 12, "%s: plane %d is %d instead of %.0f", name, c, p.sample(c, x, 100), wanted[c]);
+    };
+    auto source = xvOpenFFmpeg(at("palette.avi"), {}, error);
+    CHECK(source && source->info().storedAs == "pal8" && source->info().frameCount == 10, "%s", error.c_str());
+    if (source) {
+        const XvPicture p = source->read(3, error);
+        check("palette.avi", p, 40, 0xE0, 0x40, 0x10);
+        check("palette.avi", p, 280, 0x20, 0xA0, 0xE0);
+        CHECK(!p.hasAlpha());
+    }
+    source = xvOpenFFmpeg(at("transparent.png"), {}, error);
+    CHECK(source && source->info().storedAs == "pal8", "%s", error.c_str());
+    if (source) {
+        const XvPicture p = source->read(0, error);
+        check("transparent.png", p, 280, 0x20, 0xA0, 0xE0);
+        CHECK(p.hasAlpha() && p.sample(3, 40, 100) == 0 && p.sample(3, 280, 100) == p.maxValue());
+    }
+}
+
+void mirrored()
+{
+    std::string error;
+    const auto plain = xvOpenFFmpeg(at("h264_bframes.mp4"), {}, error), flipped = xvOpenFFmpeg(at("flipped.mp4"), {}, error),
+               turned = xvOpenFFmpeg(at("mirrored.mp4"), {}, error);
+    CHECK(plain && flipped && turned, "%s", error.c_str());
+    if (!plain || !flipped || !turned)
+        return;
+    CHECK(turned->info().width == Height && turned->info().height == Width);
+    const XvPicture a = plain->read(37, error), b = flipped->read(37, error), c = turned->read(37, error);
+    int wrong = 0;
+    for (int y = 0; y < Height; ++y)
+        for (int x = 0; x < Width; ++x)
+            wrong += a.sample(0, x, y) != b.sample(0, Width - 1 - x, y) || a.sample(0, x, y) != c.sample(0, y, x);
+    CHECK(wrong == 0, "%d pixels", wrong);
+}
+
+// ----- A small encoder for interlaced H.264 with one packet per field. The pixels are not compressed (I_PCM). -----
+
+class Bits {
+public:
+    void put(uint32_t value, int count)
+    {
+        while (count-- > 0) {
+            if (m_free == 0) {
+                m_bytes.push_back(0);
+                m_free = 8;
+            }
+            m_bytes.back() = uint8_t(m_bytes.back() | (value >> count & 1) << --m_free);
+        }
+    }
+    void ue(uint32_t value)
+    {
+        int length = 0;
+        while ((value + 1) >> (length + 1))
+            ++length;
+        put(0, length);
+        put(value + 1, length + 1);
+    }
+    void align() { m_free = 0; }
+    // As a NAL unit with its start code
+    std::vector<uint8_t> unit(uint8_t header)
+    {
+        put(1, 1);
+        std::vector<uint8_t> out = {0, 0, 0, 1, header};
+        int zeros = 0;
+        for (const uint8_t b : m_bytes) {
+            if (zeros >= 2 && b <= 3) {
+                out.push_back(3);
+                zeros = 0;
+            }
+            out.push_back(b);
+            zeros = b ? 0 : zeros + 1;
+        }
+        return out;
+    }
+
+private:
+    std::vector<uint8_t> m_bytes;
+    int m_free = 0;
+};
+
+// Frames of 64 x 64 pixels. Frame i has the luma 40 + 10 i in the even rows and 5 more in the odd ones.
+void writeFields(const std::string &path, int frames)
+{
+    std::ofstream file(path, std::ios::binary);
+    const auto write = [&](const std::vector<uint8_t> &bytes) { file.write(reinterpret_cast<const char *>(bytes.data()), std::streamsize(bytes.size())); };
+    Bits sps;
+    sps.put(77, 8), sps.put(0, 8), sps.put(30, 8); // main profile
+    sps.ue(0), sps.ue(0), sps.ue(2);               // 4 bits for the number of the frame; shown as decoded
+    sps.ue(1), sps.put(0, 1), sps.ue(3), sps.ue(1); // 4 macroblocks wide, 2 high per field
+    sps.put(0, 1), sps.put(0, 1), sps.put(1, 1), sps.put(0, 2); // interlaced
+    write(sps.unit(0x67));
+    Bits pps;
+    pps.ue(0), pps.ue(0), pps.put(0, 2), pps.ue(0), pps.ue(0), pps.ue(0), pps.put(0, 3), pps.ue(0), pps.ue(0), pps.ue(0), pps.put(4, 3);
+    write(pps.unit(0x68));
+    for (int i = 0; i < frames; ++i)
+        for (int bottom = 0; bottom < 2; ++bottom) {
+            Bits slice;
+            slice.ue(0), slice.ue(7), slice.ue(0), slice.put(0, 4), slice.put(1, 1), slice.put(uint32_t(bottom), 1);
+            if (!bottom)
+                slice.ue(uint32_t(i & 1));
+            slice.put(0, bottom ? 1 : 2);
+            slice.ue(0), slice.ue(1);
+            for (int block = 0; block < 8; ++block) {
+                slice.ue(25);
+                slice.align();
+                for (int k = 0; k < 384; ++k)
+                    slice.put(k < 256 ? uint32_t(40 + 10 * i + 5 * bottom) : 128, 8);
+            }
+            write(slice.unit(bottom ? 0x61 : 0x65)); // only the first field is an IDR picture
+        }
+}
+
+void fields()
+{
+    const std::string path = temporary("fields.h264");
+    writeFields(path, 12);
+    std::string error;
+    const auto source = xvOpenFFmpeg(path, {}, error);
+    CHECK(source && source->info().frameCount == 12 && source->info().width == 64 && source->info().height == 64, "%d frames %s",
+          source ? int(source->info().frameCount) : -1, error.c_str());
+    for (const int i : {0, 5, 11, 2}) {
+        const XvPicture p = source ? source->read(i, error) : XvPicture();
+        CHECK(p.isValid() && p.sample(0, 30, 30) == 40 + 10 * i && p.sample(0, 30, 31) == 45 + 10 * i, "frame %d: %s", i, error.c_str());
+    }
+}
+
 void info()
 {
     std::string error;
@@ -164,6 +385,10 @@ void info()
     CHECK(source && source->info().variableFrameRate);
     for (int i = 0; source && i < 50; ++i)
         CHECK(source->frameAt(source->timeOf(i) + 0.001) == i, "%d", i);
+    source = xvOpenFFmpeg(at("odd.ts"), {}, error);
+    CHECK(source && source->info().frameRate == (XvRational{50, 1}) && source->info().width == 326 && source->info().height == 198);
+    source = xvOpenFFmpeg(at("vc2.drc"), {}, error); // without a container; the times are nonsense, but the video knows its rate
+    CHECK(source && source->info().frameRate == (XvRational{25, 1}) && !source->info().variableFrameRate, "%s", error.c_str());
     source = xvOpenFFmpeg(at("hdr10.mkv"), {}, error);
     CHECK(source, "%s", error.c_str());
     if (source) {
@@ -480,7 +705,7 @@ void exporting()
 }
 
 // libVLC gives the same pictures as FFmpeg
-void vlc(const char *name)
+void vlc(const char *name, int lost = 0, double tolerance = 0)
 {
     std::string error;
     const auto a = xvOpenFFmpeg(at(name), {}, error);
@@ -489,13 +714,14 @@ void vlc(const char *name)
     if (!a || !b)
         return;
     const XvSourceInfo &info = b->info();
-    CHECK(info.frameCount == Count && info.width == Width && info.height == Height && info.format == a->info().format, "%s: %d frames, %dx%d %s",
-          name, int(info.frameCount), info.width, info.height, info.format->id.c_str());
-    CHECK(info.frameRate == (XvRational{25, 1}), "%s: %d/%d", name, info.frameRate.num, info.frameRate.den);
+    CHECK(info.frameCount >= Count - lost && info.frameCount <= Count && info.width == a->info().width && info.height == a->info().height
+              && info.format == a->info().format,
+          "%s: %d frames, %dx%d %s", name, int(info.frameCount), info.width, info.height, info.format->id.c_str());
+    CHECK(info.frameRate == a->info().frameRate && info.pixelAspect == a->info().pixelAspect, "%s: %d/%d", name, info.frameRate.num, info.frameRate.den);
     for (const int i : {0, 1, 2, 50, 97, 98, 99, 3})
-        if (i < info.frameCount) {
+        if (i < info.frameCount - lost) {
             const XvPicture p = b->read(i, error), q = a->read(i, error);
-            CHECK(p.isValid() && numberIn(p) == i && difference(p, q) == 0, "%s: frame %d shows %d, difference %f", name, i,
+            CHECK(p.isValid() && numberIn(p) == i && difference(p, q) <= tolerance, "%s: frame %d shows %d, difference %f", name, i,
                   p.isValid() ? numberIn(p) : -1, p.isValid() ? difference(p, q) : 0);
         }
 }
@@ -599,6 +825,32 @@ void fallback()
     CHECK(!xvOpenMedia(at("sound.wav"), quick, {}, error) && error.find("libVLC") != std::string::npos);
 }
 
+// Playlists, folders, archives and discs, in which VLC finds the video
+void containers()
+{
+    for (const char *name : {"list.m3u", "list.pls", "list.asx", "folder", "archive.zip", "archive.tar.gz", "odd.ts.gz", "dvd", "dvd/VIDEO_TS/VIDEO_TS.IFO"}) {
+        if (!fs::exists(at(name))) {
+            std::printf("no clip %s\n", name);
+            continue;
+        }
+        std::string error;
+        const auto source = xvOpenMedia(at(name), {}, {}, error);
+        CHECK(source && source->info().engine == XvEngine::LibVlc, "%s: %s", name, error.c_str());
+        if (!source)
+            continue;
+        const XvSourceInfo &info = source->info();
+        const bool dvd = !std::strncmp(name, "dvd", 3), stream = !std::strcmp(name, "odd.ts.gz");
+        const int count = stream ? Count : 25;
+        CHECK(info.frameCount >= count - (stream ? 1 : 0) && info.frameCount <= count, "%s: %d frames %s", name, int(info.frameCount), info.note.c_str());
+        CHECK(dvd ? info.width == 720 && info.height == 576 && info.pixelAspect == (XvRational{64, 45})
+                  : stream ? info.width == 326 && info.height == 198 : info.width == Width && info.height == Height,
+              "%s: %dx%d, pixels %d:%d", name, info.width, info.height, info.pixelAspect.num, info.pixelAspect.den);
+        CHECK(info.frameRate == (XvRational{stream ? 50 : 25, 1}), "%s: %d/%d", name, info.frameRate.num, info.frameRate.den);
+        for (const int i : {0, 7, 20})
+            CHECK(numberIn(source->read(i, error)) == i, "%s: frame %d", name, i);
+    }
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -616,7 +868,10 @@ int main(int argc, char **argv)
     fs::create_directories(scratch);
     const int result = runCases({{"seeking", seeking}, {"info", info}, {"damaged", damaged}, {"raw", raw}, {"names", names}, {"exporting", exporting},
                                  {"vlc_h264", [] { vlc("h264_bframes.mp4"); }}, {"vlc_hevc", [] { vlc("hevc10.mkv"); }},
-                                 {"vlc_prores", [] { vlc("prores.mov"); }}, {"vlc_mjpeg", [] { vlc("mjpeg.avi"); }}, {"vlcStill", vlcStill}, {"missing", missing}, {"vlcOptions", vlcOptions}, {"fallback", fallback}},
+                                 {"vlc_prores", [] { vlc("prores.mov"); }}, {"vlc_mjpeg", [] { vlc("mjpeg.avi"); }}, {"vlc_ts", [] { vlc("odd.ts", 1); }},
+                                 {"vlc_rpza", [] { vlc("rpza.mov", 0, 2); }}, {"joined", joined}, {"cutStart", cutStart}, {"dropped", dropped}, {"falseKeys", falseKeys},
+                                 {"palettes", palettes}, {"mirrored", mirrored}, {"fields", fields}, {"containers", containers},
+                                 {"vlcStill", vlcStill}, {"missing", missing}, {"vlcOptions", vlcOptions}, {"fallback", fallback}},
                                 argv[1]);
     std::error_code ignored;
     fs::remove_all(scratch, ignored);

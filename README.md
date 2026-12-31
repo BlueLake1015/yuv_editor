@@ -41,7 +41,14 @@ exported with every frame once.
 ### How media files are read
 
 FFmpeg is used for everything it can open. Every frame is reached exactly, also in files with B
-frames, open GOPs and edit lists, because all packets are looked at when the file is opened.
+frames, open GOPs and edit lists, because all packets are looked at when the file is opened. That
+includes files that make it difficult:
+
+- Recordings that were put together, where the time starts again: every part is there.
+- Recordings that begin in the middle of a video: they start with the first frame that can be decoded.
+- AVI and VOB files, which do not store the time of every frame, and H.264 with one packet per field.
+- Old formats that call every frame a key frame although it only has the changes. They are decoded from
+  the start for every jump backwards, which takes longer.
 
 libVLC is used for the rest: discs, network streams, playlists, archives, cameras. It cannot go
 to an exact frame, so it plays the video once and the decoded pictures are kept in a temporary file.
@@ -52,6 +59,9 @@ to an exact frame, so it plays the video once and the decoded pictures are kept 
 - The temporary file is large: a minute of 1080p at 25 fps needs about 4.3 GB. The import ends when
   only 2 GB are left on the disk.
 - libVLC 3 does not say which colours a video has. HDR has to be set under **Source**.
+- The VLC of Ubuntu and Debian is built without RTSP, so `rtsp://` addresses only work on Windows.
+- Discs and transport streams are played for a moment before the import, because libVLC does not know the
+  size of their pictures at first and would stretch them.
 - On a very busy computer libVLC can lose pictures. The program compares the number with what libVLC has
   decoded, plays the start or end of a file again if something is missing there, and says how many
   frames are missing if that does not help.

@@ -125,10 +125,44 @@ XvPicture fromYuv(const AVFrame &f, const AVPixFmtDescriptor &d, std::string &er
     return out;
 }
 
+// Is there a pixel that is not opaque? Entries of the palette that nothing uses do not count.
+bool hasTransparent(const AVFrame &f, const uint32_t *colors)
+{
+    if (std::all_of(colors, colors + 256, [](uint32_t c) { return c >> 24 == 255; }))
+        return false;
+    for (int y = 0; y < f.height; ++y) {
+        const uint8_t *index = f.data[0] + ptrdiff_t(y) * f.linesize[0];
+        if (std::any_of(index, index + f.width, [&](uint8_t i) { return colors[i] >> 24 != 255; }))
+            return true;
+    }
+    return false;
+}
+
+// Floating point samples that swscale does not know, limited to 0..1
+bool fromFloat(const AVFrame &f, const AVPixFmtDescriptor &d, AVFrame &planes)
+{
+    if (!(d.flags & AV_PIX_FMT_FLAG_FLOAT) || !(d.flags & AV_PIX_FMT_FLAG_RGB) || d.comp[0].depth != 32)
+        return false;
+    const uint8_t *data[4] = {f.data[0], f.data[1], f.data[2], f.data[3]};
+    const int lines[4] = {f.linesize[0], f.linesize[1], f.linesize[2], f.linesize[3]};
+    const AVPixFmtDescriptor &to = *av_pix_fmt_desc_get(AVPixelFormat(planes.format));
+    std::vector<float> line(size_t(f.width));
+    for (int c = 0; c < 3; ++c)
+        for (int y = 0; y < f.height; ++y) {
+            av_read_image_line2(line.data(), data, lines, &d, 0, y, c, f.width, 0, 4);
+            const int plane = to.comp[c].plane;
+            auto *row = reinterpret_cast<uint16_t *>(planes.data[plane] + ptrdiff_t(y) * planes.linesize[plane]);
+            for (int x = 0; x < f.width; ++x)
+                row[x] = uint16_t(line[size_t(x)] > 0 ? std::min(line[size_t(x)], 1.0f) * 65535 + 0.5f : 0.0f); // NaN: 0
+        }
+    return true;
+}
+
 XvPicture fromRgb(const AVFrame &f, const AVPixFmtDescriptor &d)
 {
     const bool palette = d.flags & AV_PIX_FMT_FLAG_PAL;
-    const bool alpha = (d.flags & AV_PIX_FMT_FLAG_ALPHA) && !palette;
+    const auto *colors = palette ? reinterpret_cast<const uint32_t *>(f.data[1]) : nullptr; // 0xAARRGGBB
+    const bool alpha = palette ? hasTransparent(f, colors) : (d.flags & AV_PIX_FMT_FLAG_ALPHA) != 0;
     int depth = 8;
     for (int c = 0; c < d.nb_components && !palette; ++c)
         depth = std::max(depth, d.comp[c].depth);
@@ -146,8 +180,16 @@ XvPicture fromRgb(const AVFrame &f, const AVPixFmtDescriptor &d)
         std::vector<uint16_t> rgb(size_t(f.width) * 3);
         uint16_t *r = rgb.data(), *g = r + f.width, *b = g + f.width;
         for (int y = begin; y < end; ++y) {
-            for (int c = 0; c < 3; ++c)
-                av_read_image_line2(r + ptrdiff_t(c) * f.width, data, lines, &d, 0, y, c, f.width, palette, 2);
+            if (palette) {
+                const uint8_t *index = f.data[0] + ptrdiff_t(y) * f.linesize[0];
+                for (int x = 0; x < f.width; ++x) {
+                    const uint32_t color = colors[index[x]];
+                    r[x] = color >> 16 & 255, g[x] = color >> 8 & 255, b[x] = color & 255;
+                }
+            } else {
+                for (int c = 0; c < 3; ++c)
+                    av_read_image_line2(r + ptrdiff_t(c) * f.width, data, lines, &d, 0, y, c, f.width, 0, 2);
+            }
             uint16_t *Y = out.row(0, y), *U = out.row(1, y), *V = out.row(2, y);
             for (int x = 0; x < f.width; ++x) {
                 const float R = float(r[x]) * scale[0], G = float(g[x]) * scale[1], B = float(b[x]) * scale[2];
@@ -158,7 +200,11 @@ XvPicture fromRgb(const AVFrame &f, const AVPixFmtDescriptor &d)
             }
             if (alpha) {
                 uint16_t *A = out.row(3, y);
-                av_read_image_line2(A, data, lines, &d, 0, y, 3, f.width, 0, 2);
+                if (palette)
+                    for (int x = 0; x < f.width; ++x)
+                        A[x] = uint16_t(colors[f.data[0][ptrdiff_t(y) * f.linesize[0] + x]] >> 24);
+                else
+                    av_read_image_line2(A, data, lines, &d, 0, y, 3, f.width, 0, 2);
                 for (int x = 0; x < f.width; ++x)
                     A[x] = uint16_t(float(A[x]) * scale[3] * top + 0.5f);
             }
@@ -190,8 +236,8 @@ XvPicture XvFrameConverter::convert(const AVFrame &f, std::string &error)
         planes->format = AV_PIX_FMT_GBRP16;
         planes->width = f.width;
         planes->height = f.height;
-        if (!m_sws || av_frame_get_buffer(planes.get(), 0) < 0
-            || sws_scale(m_sws.get(), f.data, f.linesize, 0, f.height, planes->data, planes->linesize) <= 0) {
+        if (av_frame_get_buffer(planes.get(), 0) < 0
+            || !(m_sws ? sws_scale(m_sws.get(), f.data, f.linesize, 0, f.height, planes->data, planes->linesize) > 0 : fromFloat(f, *d, *planes))) {
             error = std::string("The pixel format ") + d->name + " is not supported";
             return {};
         }
@@ -211,10 +257,36 @@ XvPicture XvFrameConverter::convert(const AVFrame &f, std::string &error)
     return picture;
 }
 
+XvOrientation xvOrientationOf(const int32_t *matrix)
+{
+    // [0] [1]: where an x axis goes to, [3] [4]: a y axis
+    int32_t turned[9];
+    std::copy(matrix, matrix + 9, turned);
+    XvOrientation o;
+    o.mirrored = double(matrix[0]) * matrix[4] - double(matrix[1]) * matrix[3] < 0;
+    if (o.mirrored)
+        turned[0] = -turned[0], turned[1] = -turned[1];
+    if (const double angle = av_display_rotation_get(turned); !std::isnan(angle))
+        o.turns = int(std::lround(-angle / 90)) & 3;
+    return o;
+}
+
+XvPicture xvOriented(const XvPicture &p, XvOrientation orientation)
+{
+    if (!orientation.mirrored)
+        return xvRotated(p, orientation.turns);
+    XvPicture out(p.width(), p.height(), p.depth(), p.log2ChromaW(), p.log2ChromaH(), p.hasChroma(), p.hasAlpha());
+    out.color = p.color;
+    for (int plane = 0; plane < 4; ++plane)
+        for (int y = 0; p.hasPlane(plane) && y < p.planeHeight(plane); ++y)
+            std::reverse_copy(p.row(plane, y), p.row(plane, y) + p.planeWidth(plane), out.row(plane, y));
+    return xvRotated(out, orientation.turns);
+}
+
 XvPicture xvRotated(const XvPicture &p, int turns)
 {
     turns &= 3;
-    if (!turns)
+    if (!turns || !p.isValid())
         return p;
     const bool side = turns & 1;
     XvPicture out(side ? p.height() : p.width(), side ? p.width() : p.height(), p.depth(), side ? p.log2ChromaH() : p.log2ChromaW(),

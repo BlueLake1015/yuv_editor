@@ -23,8 +23,9 @@ typedef SSIZE_T ssize_t;
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
-#include <cstdint>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -137,6 +138,15 @@ struct Shown {
 
 double secondsBetween(Clock::time_point from, Clock::time_point to) { return std::chrono::duration<double>(to - from).count(); }
 
+// What libVLC says about a video, as far as it knows
+struct Track {
+    int width = 0, height = 0; // 0: unknown
+    XvRational rate;
+    bool rateKnown = false;
+    XvRational pixelAspect{1, 1};
+    std::string codec;
+};
+
 class Recorder {
 public:
     enum class Part {
@@ -224,8 +234,16 @@ public:
     int height() const { return m_height; }
     bool fullRange() const { return m_fullRange; }
     bool diskFull() const { return m_diskFull; }
-    XvRational rate() const { return m_rate; }
-    const std::string &codec() const { return m_codec; }
+    XvRational rate() const { return m_track.rateKnown ? m_track.rate : measuredRate(); }
+    const std::string &codec() const { return m_track.codec; }
+    XvRational pixelAspect() const { return m_track.pixelAspect; }
+    bool sizeKnown() const { return m_track.width > 0; }
+    // What another run of the same video has found out
+    void setTrack(const Recorder &other)
+    {
+        m_track = other.m_track;
+        m_looked = other.m_looked;
+    }
     // Only after run():
     const std::vector<Shown> &shown() const { return m_shown; }
     const std::vector<size_t> &doubts() const { return m_doubts; } // after these frames came the same picture, perhaps only a repetition
@@ -246,6 +264,38 @@ private:
             libvlc_media_add_option(media, o.c_str());
         if (m_part != Part::Start) // see showRest()
             libvlc_media_add_option(media, ":play-and-pause");
+        // With "dr", older decoders such as RPZA, AMV and Bink draw into pictures that are still to be shown. But
+        // some pictures with a palette only come that way.
+        for (const char *direct : {":no-avcodec-dr", ":avcodec-dr"}) {
+            libvlc_media_add_option(media, direct);
+            playOnce(media);
+            if (m_lookFirst) {
+                m_lookFirst = false;
+                m_looked = true;
+                m_track = look(media, direct);
+                playOnce(media);
+            }
+            if (m_frames > 0 || !m_ended || !hasVideo(media))
+                break;
+        }
+    }
+
+    static bool hasVideo(libvlc_media_t *media)
+    {
+        libvlc_media_track_t **tracks = nullptr;
+        const unsigned count = libvlc_media_tracks_get(media, &tracks);
+        const bool found = std::any_of(tracks, tracks + count, [](const libvlc_media_track_t *t) { return t->i_type == libvlc_track_video; });
+        if (count)
+            libvlc_media_tracks_release(tracks, count);
+        return found;
+    }
+
+    void playOnce(libvlc_media_t *media)
+    {
+        if (m_canceled || m_stopped)
+            return;
+        if (m_player)
+            libvlc_media_player_release(m_player);
         m_player = libvlc_media_player_new_from_media(media);
         libvlc_video_set_callbacks(m_player, onLock, nullptr, onDisplay, this);
         libvlc_video_set_format_callbacks(m_player, onFormat, nullptr);
@@ -258,7 +308,7 @@ private:
         libvlc_media_player_play(m_player);
 
         const auto begin = Clock::now();
-        while (!m_ended && !m_diskFull) {
+        while (!m_ended && !m_diskFull && !m_lookFirst) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             const int64_t frames = m_frames;
             if (libvlc_media_player_get_state(m_player) == libvlc_Paused) { // at the end
@@ -345,9 +395,19 @@ private:
         // This is called again for every attempt, first perhaps with a surface of the graphics card. From
         // the first picture on, the format stays, and libVLC converts what comes later to it.
         if (!m_frames) {
+            if (const Track track = trackOf(m_media); track.width)
+                m_track = track;
+            if (!m_track.width && !m_looked) {
+                m_lookFirst = true; // play() starts again when it knows the size
+                return 0;
+            }
             m_width = int(*width);
             m_height = int(*height);
-            readTrack(int(*width), int(*height));
+            if (m_track.width && m_track.width <= m_width && m_track.height <= m_height && m_width - m_track.width < 128
+                && m_height - m_track.height < 128) {
+                m_width = m_track.width;
+                m_height = m_track.height;
+            }
             const std::string offered(chroma, 4);
             m_isRgb = std::ranges::any_of(RgbChromas, [&](const char *c) { return offered == c; });
             const Chroma *found = std::ranges::find_if(Chromas, [&](const Chroma &c) { return offered == c.vlc; });
@@ -375,32 +435,117 @@ private:
         return 1;
     }
 
-    // The size that is offered contains the padding of the codec; the track has the real one
-    void readTrack(int codedWidth, int codedHeight)
+    static Track trackOf(libvlc_media_t *media)
     {
+        Track track;
         libvlc_media_track_t **tracks = nullptr;
-        const unsigned count = libvlc_media_tracks_get(m_media, &tracks);
+        const unsigned count = libvlc_media_tracks_get(media, &tracks);
         for (unsigned i = 0; i < count; ++i) {
             const libvlc_media_track_t &t = *tracks[i];
             if (t.i_type != libvlc_track_video || !t.video->i_width || !t.video->i_height)
                 continue;
-            int w = int(t.video->i_width), h = int(t.video->i_height);
-            if (t.video->i_orientation >= libvlc_video_orient_left_top)
-                std::swap(w, h);
-            if (w <= codedWidth && h <= codedHeight && codedWidth - w < 128 && codedHeight - h < 128) {
-                m_width = w;
-                m_height = h;
+            track.width = int(t.video->i_width);
+            track.height = int(t.video->i_height);
+            if (t.video->i_sar_num && t.video->i_sar_den)
+                track.pixelAspect = {int(t.video->i_sar_num), int(t.video->i_sar_den)};
+            if (t.video->i_orientation >= libvlc_video_orient_left_top) {
+                std::swap(track.width, track.height);
+                std::swap(track.pixelAspect.num, track.pixelAspect.den);
             }
-            if (t.video->i_frame_rate_num && t.video->i_frame_rate_den)
-                m_rate = {int(t.video->i_frame_rate_num), int(t.video->i_frame_rate_den)};
-            m_codec.clear();
+            if (t.video->i_frame_rate_num && t.video->i_frame_rate_den) {
+                track.rate = {int(t.video->i_frame_rate_num), int(t.video->i_frame_rate_den)};
+                if (const XvRational usual = xvFrameRate(track.rate.value()); usual.den != 1000) // 500000/16683 is 30000/1001
+                    track.rate = usual;
+                track.rateKnown = true;
+            }
             for (int b = 0; b < 4; ++b)
                 if (const char c = char(t.i_codec >> (8 * b)); c > ' ')
-                    m_codec += char(std::tolower(static_cast<unsigned char>(c)));
+                    track.codec += char(std::tolower(static_cast<unsigned char>(c)));
             break;
         }
         if (count)
             libvlc_media_tracks_release(tracks, count);
+        return track;
+    }
+
+    // libVLC offers a size that contains the padding of the codec and stretches the picture to it if it is not told
+    // the real one. That one is in the track, but with transport streams, discs and others only when libVLC reads
+    // on after the first picture. So this plays the beginning only to find it out.
+    Track look(libvlc_media_t *media, const char *direct)
+    {
+        struct Canvas {
+            std::vector<uint8_t> pixels;
+            std::atomic<bool> shown{false}, ended{false};
+        } canvas;
+        libvlc_media_t *copy = libvlc_media_duplicate(media);
+        for (const char *o : {direct, ":file-caching=100", ":network-caching=300", ":disc-caching=100", ":live-caching=100"}) // do not read everything at once
+            libvlc_media_add_option(copy, o);
+        for (const std::string &o : m_mediaOptions)
+            libvlc_media_add_option(copy, o.c_str());
+        libvlc_media_player_t *player = libvlc_media_player_new_from_media(copy);
+        libvlc_video_set_callbacks(
+            player,
+            [](void *self, void **planes) -> void * {
+                planes[0] = static_cast<Canvas *>(self)->pixels.data();
+                return nullptr;
+            },
+            nullptr, [](void *self, void *) { static_cast<Canvas *>(self)->shown = true; }, &canvas);
+        libvlc_video_set_format_callbacks(
+            player,
+            [](void **self, char *chroma, unsigned *width, unsigned *height, unsigned *pitches, unsigned *lines) -> unsigned {
+                *width = 64;
+                *height = 32;
+                std::memcpy(chroma, "RV32", 4);
+                pitches[0] = 256;
+                lines[0] = 32;
+                static_cast<Canvas *>(*self)->pixels.resize(256 * 32 + 64);
+                return 1;
+            },
+            nullptr);
+        for (const libvlc_event_e type : {libvlc_MediaPlayerEndReached, libvlc_MediaPlayerEncounteredError})
+            libvlc_event_attach(libvlc_media_player_event_manager(player), type,
+                                [](const libvlc_event_t *, void *self) { static_cast<Canvas *>(self)->ended = true; }, &canvas);
+        libvlc_media_player_play(player);
+        const auto begin = Clock::now();
+        Clock::time_point shown{};
+        bool jumped = false;
+        Track track;
+        while (!canvas.ended && !m_canceled) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            track = trackOf(copy);
+            if (track.width)
+                break;
+            const auto now = Clock::now();
+            if (canvas.shown && shown == Clock::time_point{})
+                shown = now;
+            if (canvas.shown ? secondsBetween(shown, now) > 3 : secondsBetween(begin, now) > m_options.openTimeout)
+                break;
+            // Everything has been read already if the file is short
+            if (canvas.shown && !jumped && secondsBetween(shown, now) > 0.2 && libvlc_media_player_is_seekable(player)) {
+                libvlc_media_player_set_time(player, 0);
+                jumped = true;
+            }
+            m_canceled = m_progress && m_progress({"Opening with libVLC", -1, 0}) == XvContinue::Cancel;
+        }
+        libvlc_media_player_stop(player);
+        libvlc_media_player_release(player);
+        libvlc_media_release(copy);
+        return track;
+    }
+
+    // For streams that do not say it: from the times at which the pictures came. That is not exact, so only the
+    // usual rates count.
+    XvRational measuredRate() const
+    {
+        const double seconds = secondsBetween(m_firstStored, m_lastStored) * m_options.speed;
+        if (m_inTime < 10 || seconds < 0.3)
+            return {25, 1};
+        const double fps = double(m_inTime) / seconds;
+        double best = 25;
+        for (const double usual : {5.0, 10.0, 12.5, 15.0, 20.0, 25.0, 30.0, 50.0, 60.0, 100.0, 120.0})
+            if (std::fabs(fps / usual - 1) < 0.06 && std::fabs(fps - usual) < std::fabs(fps - best))
+                best = usual;
+        return xvFrameRate(best);
     }
 
     static void *onLock(void *opaque, void **planes)
@@ -429,13 +574,17 @@ private:
         // libVLC shows a picture again if no other one has come for about 80 ms. With few frames per second it always
         // does, but the next frame comes when it is due, even if it looks the same.
         if (same && (m_held || sinceCall > 0.055)) {
-            const double interval = 1 / std::max(m_rate.value(), 0.01);
+            const double interval = 1 / std::max(rate().value(), 0.01);
             if (m_held || interval < 0.081 || sinceStored < 0.9 * interval) {
                 m_doubts.push_back(m_shown.size() - 1);
                 ++m_doubtCount;
                 return;
             }
         }
+        if (!m_frames)
+            m_firstStored = now;
+        else if (!m_held)
+            m_lastStored = now, ++m_inTime;
         m_stored = now;
         const std::vector<uint8_t> *bytes = &m_picture;
         if (m_isRgb) {
@@ -477,7 +626,7 @@ private:
         m_shown.push_back({m_frames, hash, same});
         ++m_frames;
         // libVLC's own option for the end discards pictures that it has not shown yet
-        m_enough = m_options.duration > 0 && double(m_frames) >= m_options.duration * m_rate.value() - 0.01;
+        m_enough = m_options.duration > 0 && double(m_frames) >= m_options.duration * rate().value() - 0.01;
     }
 
     const XvVlcOptions &m_options;
@@ -504,10 +653,12 @@ private:
     const char *m_request = "I420";
     bool m_isRgb = false, m_fullRange = false;
     int m_width = 0, m_height = 0;
-    XvRational m_rate;
-    std::string m_codec;
+    Track m_track;
+    bool m_looked = false;                 // look() was called
+    std::atomic<bool> m_lookFirst{false}; // it has to be called
     std::vector<uint8_t> m_picture, m_packed;
-    Clock::time_point m_called{}, m_stored{};
+    Clock::time_point m_called{}, m_stored{}, m_firstStored{}, m_lastStored{};
+    int64_t m_inTime = 0; // pictures from m_firstStored to m_lastStored, for measuredRate()
     XvFrameConverter m_converter;
 };
 
@@ -592,6 +743,7 @@ int64_t complete(const std::string &location, const XvVlcOptions &options, const
         if (part == Recorder::Part::End)
             again.start = std::max(options.start + double(shown.size()) / std::max(recorder.rate().value(), 1.0) - 1.5, 0.0);
         Recorder other(again, {}, part);
+        other.setTrack(recorder);
         std::string ignored;
         if (!other.run(location, {}, ignored) || other.format() != recorder.format() || other.width() != recorder.width() || other.height() != recorder.height())
             return;
@@ -651,6 +803,7 @@ std::unique_ptr<XvSource> xvOpenVlc(const std::string &location, const XvVlcOpti
     info.width = recorder.width();
     info.height = recorder.height();
     info.frameRate = recorder.rate();
+    info.pixelAspect = recorder.pixelAspect();
     info.frameCount = int64_t(shown.size());
     if (recorder.fullRange())
         info.color.range = XvRange::Full;
@@ -662,6 +815,8 @@ std::unique_ptr<XvSource> xvOpenVlc(const std::string &location, const XvVlcOpti
                                   : std::string(", because the computer was too busy during the import. Importing the video again may help."));
     else if (!recorder.expected() && recorder.tooSlow())
         info.note = "Some frames are probably missing, because the computer or the source was too slow.";
+    else if (!recorder.sizeKnown())
+        info.note = "libVLC does not say how large the pictures are. They may be stretched by a few pixels.";
     const auto slots = std::make_shared<std::vector<int64_t>>();
     for (const Shown &frame : shown)
         slots->push_back(frame.slot);

@@ -327,10 +327,20 @@ void MainWindow::buildLayout()
 
 void MainWindow::askOpen()
 {
+    // The video files, playlists and archives that VLC knows, and what FFmpeg has besides. "All files" is the first
+    // choice, because the content decides, not the name.
+    const auto patterns = [](const char *extensions) { return QStringLiteral("*.") + QString::fromLatin1(extensions).split(QLatin1Char(' ')).join(QStringLiteral(" *.")); };
+    const QString video = patterns("3g2 3gp 3gp2 3gpp 264 265 amv apng asf av1 avc avi avs bik bin crf dav divx drc dv dvr-ms evo f4v flc fli flv gif gvi gxf h261 "
+                                   "h263 h264 h265 hevc iso ivf jsv m1v m2t m2ts m2v m4v mjpeg mjpg mk3d mkv mov mp2v mp4 mp4v mpe mpeg mpeg1 mpeg2 mpeg4 mpg "
+                                   "mpv2 mts mtv mxf mxg nsv nut nuv obu ogg ogm ogv ogx ps qt rec rm rmvb rpl thp tod tp ts tts txd vc1 vob vp6 vro webm wm "
+                                   "wmv wtv xesc y4m"),
+                  lists = patterns("asx b4s cue ifo m3u m3u8 mpd pls ram sdp vlc wax wvx xspf 7z gz rar tar tgz xz zip"),
+                  raw = patterns("yuv y4m raw nv12 nv21 yuy2 uyvy v210 p010 i420 yv12"),
+                  pictures = patterns("bmp dpx exr hdr heic avif j2k jp2 jpeg jpg jxl pbm pcx pgm png pnm ppm psd sgi tga tif tiff webp");
     QSettings s;
     const QString path = QFileDialog::getOpenFileName(this, tr("Open"), s.value(QStringLiteral("openDirectory")).toString(),
-                                                      tr("All files (*);;YUV files (*.yuv *.y4m *.raw *.nv12 *.nv21 *.yuy2 *.uyvy *.v210 *.p010 *.i420 *.yv12);;"
-                                                         "Video files (*.mp4 *.mkv *.mov *.avi *.ts *.m2ts *.mts *.webm *.wmv *.flv *.mpg *.vob *.mxf *.264 *.265 *.hevc)"));
+                                                      tr("All files (*);;YUV files (%1);;Video files (%2);;Pictures (%3);;Playlists and archives (%4)")
+                                                          .arg(raw, video, pictures, lists));
     if (!path.isEmpty())
         openPath(path);
 }
