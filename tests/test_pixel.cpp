@@ -15,6 +15,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -411,6 +412,24 @@ void depth()
                 CHECK(rounded.sample(c, x, y) == std::min((v + 2) >> 2, 255), "%d", v);
                 CHECK(cut.sample(c, x, y) == v >> 2, "%d", v);
             }
+    // Every pair of depths, by the definition of both ranges
+    for (const int a : {8, 9, 10, 12, 14, 16})
+        for (const int b : {8, 9, 10, 12, 14, 16})
+            for (const XvRange range : {XvRange::Limited, XvRange::Full}) {
+                const auto name = [](int bits) { return bits == 8 ? std::string("yuv444p") : "yuv444p" + std::to_string(bits) + "le"; };
+                XvPicture p = noise(40, 40, *xvFindFormat(name(a)));
+                p.color.range = range;
+                const XvPicture out = convert(p, name(b).c_str());
+                int wrong = 0;
+                for (int c = 0; c < 3; ++c)
+                    for (int y = 0; y < 40; ++y)
+                        for (int x = 0; x < 40; ++x) {
+                            const double v = p.sample(c, x, y), full = double((1 << b) - 1) / ((1 << a) - 1), middle = 1 << (a - 1);
+                            const double exact = range == XvRange::Limited ? std::ldexp(v, b - a) : c ? (v - middle) * full + (1 << (b - 1)) : v * full;
+                            wrong += std::fabs(out.sample(c, x, y) - std::clamp(exact, 0.0, double((1 << b) - 1))) > 0.5 + 1.0 / 128;
+                        }
+                CHECK(wrong == 0, "%d to %d bit, %s: %d", a, b, xvName(range), wrong);
+            }
     // Full range: the ends stay ends, the middle of chroma stays the middle
     XvPicture full = plain(8, 8, "yuv444p", 255, 128, 0);
     full.color.range = XvRange::Full;
@@ -595,6 +614,33 @@ void color()
     XvColorInfo m601 = sdr;
     m601.matrix = XvMatrix::BT601;
     NEAR(convertColor("yuv444p", {145, 54, 34}, m601, sdr), (Yuv{173, 42, 26}), 1);
+
+    // Reference values that a separate program has computed with the formulas of ST 2084, BT.2100, BT.1886, BT.2390,
+    // BT.709 and BT.2020: eight colours up to 900 nits, 12 bit; SDR in 10 bit for a peak of 1000 and SDR white of 203 nits
+    const std::array<Yuv, 8> nits = {{{1124, 2048, 2048}, {1798, 2013, 2072}, {2267, 2018, 2056}, {2543, 2048, 2048}, {2850, 2048, 2048}, {1782, 1955, 1968}, {2052, 2164, 2082}, {2696, 2048, 2048}}};
+    const std::pair<XvToneCurve, std::array<Yuv, 8>> toned[] = {
+        {XvToneCurve::BT2390, {{{251, 512, 512}, {552, 489, 538}, {840, 482, 525}, {923, 512, 512}, {940, 512, 512}, {538, 452, 421}, {673, 617, 550}, {937, 512, 512}}}},
+        {XvToneCurve::Mobius, {{{251, 512, 512}, {552, 489, 538}, {795, 484, 524}, {884, 512, 512}, {935, 512, 512}, {538, 452, 421}, {638, 611, 548}, {914, 512, 512}}}},
+        {XvToneCurve::Hable, {{{203, 512, 512}, {420, 495, 531}, {642, 490, 522}, {785, 512, 512}, {924, 512, 512}, {409, 469, 445}, {516, 590, 541}, {859, 512, 512}}}},
+        {XvToneCurve::Reinhard, {{{249, 512, 512}, {507, 491, 536}, {718, 487, 523}, {827, 512, 512}, {927, 512, 512}, {494, 458, 429}, {576, 600, 544}, {878, 512, 512}}}},
+        {XvToneCurve::Clip, {{{251, 512, 512}, {552, 489, 538}, {917, 479, 526}, {940, 512, 512}, {940, 512, 512}, {538, 452, 421}, {728, 626, 554}, {940, 512, 512}}}}};
+    for (const auto &[curve, expected] : toned) {
+        XvToneMapping tone;
+        tone.curve = curve;
+        tone.sourcePeak = 1000;
+        for (size_t i = 0; i < 8; ++i)
+            NEAR(convertColor("yuv444p12le", nits[i], hdr, sdr, tone, "yuv444p10le"), expected[i], 1);
+    }
+    const std::array<Yuv, 8> nitsHlg = {{{923, 2048, 2048}, {1996, 1960, 2110}, {2846, 1990, 2063}, {3264, 2048, 2048}, {3703, 2048, 2048}, {1966, 1829, 1851}, {2485, 2279, 2120}, {3485, 2048, 2048}}};
+    const std::array<Yuv, 8> video = {{{606, 2048, 2048}, {1707, 1828, 2244}, {3484, 1621, 1999}, {3760, 2048, 2048}, {1985, 1675, 1380}, {1668, 2042, 2838}, {1607, 3042, 1922}, {356, 2070, 2028}}};
+    const std::array<Yuv, 8> videoPq = {{{744, 2048, 2048}, {1571, 1941, 2105}, {2219, 1940, 2040}, {2291, 2048, 2048}, {1733, 1883, 1919}, {1589, 2025, 2268}, {1527, 2394, 2046}, {404, 2078, 2033}}};
+    const std::array<Yuv, 8> videoHlg = {{{568, 2048, 2048}, {1557, 1847, 2171}, {2767, 1828, 2034}, {2884, 2048, 2048}, {1877, 1699, 1748}, {1601, 1982, 2548}, {1470, 2813, 2035}, {346, 2069, 2038}}};
+    for (size_t i = 0; i < 8; ++i) {
+        NEAR(convertColor("yuv444p12le", nits[i], hdr, hlg), nitsHlg[i], 1);
+        NEAR(convertColor("yuv444p12le", nitsHlg[i], hlg, hdr), nits[i], 2); // from rounded values
+        NEAR(convertColor("yuv444p12le", video[i], sdr, hdr), videoPq[i], 1);
+        NEAR(convertColor("yuv444p12le", video[i], sdr, hlg), videoHlg[i], 1);
+    }
 
     // What is unknown is guessed from the size
     CHECK(xvResolveColor({}, 1920, 1080).matrix == XvMatrix::BT709 && xvResolveColor({}, 720, 576).primaries == XvPrimaries::BT601_625);

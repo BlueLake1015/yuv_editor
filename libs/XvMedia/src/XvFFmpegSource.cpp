@@ -255,6 +255,8 @@ private:
         m_info.height = picture.height();
         m_info.format = xvPlanarFormat(picture.log2ChromaW(), picture.log2ChromaH(), picture.hasChroma(), picture.hasAlpha(), picture.depth());
         m_info.color = picture.color;
+        if (m_info.container.rfind("yuv4mpeg", 0) == 0) // has no place for HDR or a matrix, but the name may say it
+            m_info.color = xvOverrideColor(xvGuessRaw(m_info.path).options.color, m_info.color);
         AVRational aspect = av_guess_sample_aspect_ratio(m_input.get(), m_input->streams[m_stream], nullptr);
         if (aspect.num > 0 && aspect.den > 0)
             m_info.pixelAspect = m_turns & 1 ? XvRational{aspect.den, aspect.num} : XvRational{aspect.num, aspect.den};

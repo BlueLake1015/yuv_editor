@@ -26,7 +26,7 @@ if(TARGET Qt6::Test)
   set(CMAKE_AUTOMOC ON)
   add_executable(test_ui test_ui.cpp)
   target_link_libraries(test_ui PRIVATE XvYuvEditorUi Qt6::Test)
-  foreach(case opening playing playingRaw playingHdr playingSlow editing cropAndScale views exporting exportingEdited dialogs)
+  foreach(case opening playing playingRaw playingHdr playingSlow editing cropAndScale views converting exporting exportingEdited dialogs)
     add_test(NAME ui_${case} COMMAND test_ui ${case})
     set_tests_properties(ui_${case} PROPERTIES FIXTURES_REQUIRED media TIMEOUT 60
       ENVIRONMENT "XV_TEST_MEDIA=${XV_TEST_MEDIA};QT_QPA_PLATFORM=offscreen")

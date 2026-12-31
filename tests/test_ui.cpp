@@ -560,6 +560,101 @@ private slots:
         QVERIFY(!w.exportTo(o).isEmpty()); // would replace the open file
     }
 
+    // Every control for bit depth, format and colours, and what is in the exported file then
+    void converting()
+    {
+        const QString colour = QStringLiteral("Colour, SDR and HDR"), format = QStringLiteral("Bit depth and format"), source = QStringLiteral("Source");
+        const auto bits = [=](Panel *p, const char *text) {
+            for (QToolButton *b : p->findChildren<QToolButton *>())
+                if (b->text() == QLatin1String(text))
+                    b->click();
+        };
+        const auto pick = [](Panel *p, const QString &group, int box, const char *text) { choose(child<QComboBox>(p, group, box), QLatin1String(text)); };
+        const auto nits = [=](Panel *p, int box, double value) { child<QDoubleSpinBox>(p, colour, box)->setValue(value); };
+        enum { Convert, Range, Transfer, Primaries, Matrix, Curve };
+        enum { Peak, White, Highlights };
+        struct Case {
+            const char *clip, *format;
+            std::function<void(Panel *)> set;
+            std::function<void(XvProcessSettings &, XvColorInfo &)> expected; // the settings, and the colours of the source
+        };
+        const XvColorInfo pq = xvColorHdr10(), hlg = xvColorHlg(), sdr = xvColorSdr709();
+        const char *film = "h264_bframes.mp4", *hdr = "hdr10.mkv"; // BT.601 because of its size; PQ with a peak of 1200 nits
+        const Case cases[] = {
+            {film, "yuv420p10le", [=](Panel *p) { bits(p, "10"); }, {}},
+            {film, "yuv420p12le", [=](Panel *p) { bits(p, "12"); }, {}},
+            {film, "yuv420p16le", [=](Panel *p) { bits(p, "16"); }, {}},
+            {hdr, "yuv420p", [=](Panel *p) { bits(p, "8 bit"); }, {}}, // only fewer bits, still HDR
+            {hdr, "yuv420p12le", [=](Panel *p) { bits(p, "12"); }, {}},
+            {hdr, "yuv420p", [=](Panel *p) { bits(p, "8 bit"); pick(p, format, 1, "Error"); }, [](auto &s, auto &) { s.rounding = XvRounding::ErrorDiffusion; }},
+            {hdr, "yuv420p", [=](Panel *p) { bits(p, "8 bit"); pick(p, format, 1, "Ordered"); }, [](auto &s, auto &) { s.rounding = XvRounding::Ordered; }},
+            {hdr, "p012le", [=](Panel *p) { p->setOutputFormat(xvFindFormat("nv12")); bits(p, "12"); }, {}},
+            // HDR to SDR with everything that can be set
+            {hdr, "yuv420p", [=](Panel *p) { pick(p, colour, Convert, "SDR  BT.709"); bits(p, "8 bit"); }, [=](auto &s, auto &) { s.color = sdr; }},
+            {hdr, "nv12", [=](Panel *p) { pick(p, colour, Convert, "SDR  BT.709"); p->setOutputFormat(xvFindFormat("nv12")); pick(p, colour, Curve, "Hable"); nits(p, Peak, 2000); nits(p, White, 120); },
+             [=](auto &s, auto &) { s.color = sdr; s.tone = {XvToneCurve::Hable, 2000, 120, 0}; }},
+            {hdr, "yuv420p10le", [=](Panel *p) { pick(p, colour, Convert, "SDR  BT.2020"); pick(p, colour, Curve, "Mobius"); }, [](auto &s, auto &) { s.color = xvColorSdr2020(); s.tone.curve = XvToneCurve::Mobius; }},
+            {hdr, "yuv422p", [=](Panel *p) { pick(p, colour, Convert, "SDR  BT.601"); p->setOutputFormat(xvFindFormat("yuv422p")); pick(p, colour, Curve, "Reinhard"); },
+             [](auto &s, auto &) { s.color = xvColorSdr601(false); s.tone.curve = XvToneCurve::Reinhard; }},
+            {hdr, "yuv420p10le", [=](Panel *p) { pick(p, colour, Convert, "HDR  HLG"); }, [=](auto &s, auto &) { s.color = hlg; }},
+            // SDR to HDR
+            {film, "p010le", [=](Panel *p) { pick(p, colour, Convert, "HDR10"); p->setOutputFormat(xvFindFormat("p010le")); }, [=](auto &s, auto &) { s.color = pq; }},
+            {film, "yuv420p10le", [=](Panel *p) { pick(p, colour, Convert, "HDR10"); bits(p, "10"); nits(p, White, 100); nits(p, Highlights, 1000); },
+             [=](auto &s, auto &) { s.color = pq; s.tone.sdrWhite = 100; s.tone.expandedPeak = 1000; }},
+            {film, "yuv420p10le", [=](Panel *p) { pick(p, colour, Convert, "HDR  HLG"); bits(p, "10"); }, [=](auto &s, auto &) { s.color = hlg; }},
+            // Between SDR standards, ranges, and one by one
+            {film, "yuv420p", [=](Panel *p) { pick(p, colour, Convert, "SDR  BT.709"); }, [=](auto &s, auto &) { s.color = sdr; }},
+            {film, "yuv420p", [=](Panel *p) { pick(p, colour, Range, "Full"); }, [](auto &s, auto &) { s.color.range = XvRange::Full; }},
+            {film, "yuv444p12le", [=](Panel *p) { pick(p, colour, Convert, "Custom"); pick(p, colour, Transfer, "sRGB"); pick(p, colour, Primaries, "Display P3"); pick(p, colour, Matrix, "BT.709");
+                                                  p->setOutputFormat(xvFindFormat("yuv444p12le")); },
+             [](auto &s, auto &) { s.color.transfer = XvTransfer::SRGB; s.color.primaries = XvPrimaries::DisplayP3; s.color.matrix = XvMatrix::BT709; }},
+            // A file that does not say what it is: set by hand
+            {film, "yuv420p", [=](Panel *p) { pick(p, source, 0, "HDR PQ"); pick(p, source, 1, "BT.2020"); pick(p, source, 2, "BT.2020"); pick(p, colour, Convert, "SDR  BT.709"); },
+             [=](auto &s, auto &from) { from = xvOverrideColor(from, pq); s.color = sdr; }},
+        };
+        int number = 0;
+        for (const Case &c : cases) {
+            const QByteArray name = QByteArray(c.clip) + " -> " + c.format + ", case " + QByteArray::number(number++);
+            MainWindow w;
+            w.show();
+            QVERIFY(w.openMedia(clip(c.clip)) && waitFor(w, 0));
+            c.set(w.panel());
+            const XvSourceInfo info = w.player()->source()->info();
+            XvProcessSettings expected;
+            XvColorInfo from = info.color;
+            if (c.expected)
+                c.expected(expected, from);
+            expected.format = xvFindFormat(c.format);
+            QVERIFY2(w.panel()->outputFormat() == expected.format, name + ": " + w.panel()->outputFormat()->id.c_str());
+
+            ExportDialog dialog(info, w.panel()->settings(), xvOverrideColor(info.color, w.panel()->tags()), 0, 0, 2, m_dir.path(), &w);
+            const XvExportOptions o = dialog.options();
+            QCOMPARE(w.exportTo(o), QString());
+            const XvRawGuess guess = xvGuessRaw(o.path); // the name is all that a YUV file says about itself
+            QVERIFY2(guess.formatKnown && guess.sizeKnown && guess.options.format == expected.format, o.path.c_str());
+            const XvColorInfo out = xvDescribeOutput(info.width, info.height, from, expected).color, back = xvResolveColor(guess.options.color, info.width, info.height);
+            QVERIFY2(back.transfer == out.transfer && back.matrix == out.matrix && back.range == out.range && back.primaries == out.primaries,
+                     name + ": " + o.path.c_str() + " is " + xvDescribe(back).c_str() + ", not " + xvDescribe(out).c_str());
+            std::string error;
+            const auto file = xvOpenRaw(o.path, guess.options, error), original = xvOpenFFmpeg(clip(c.clip).toStdString(), {}, error);
+            QVERIFY(file && original && file->info().frameCount == 3);
+            const XvProcessor processor(expected);
+            for (int i = 0; i < 3; ++i) {
+                XvPicture picture = original->read(i, error);
+                picture.color = from;
+                const XvPicture got = file->read(i, error), want = processor.process(picture);
+                for (int plane = 0; plane < 3; ++plane)
+                    for (int y = 0; y < want.planeHeight(plane); ++y)
+                        QVERIFY2(!std::memcmp(got.row(plane, y), want.row(plane, y), size_t(want.planeWidth(plane)) * 2), name);
+            }
+            QVERIFY2(QTest::qWaitFor([&] {
+                const XvPicture &p = w.player()->shown().result;
+                return p.isValid() && p.depth() == expected.format->depth && p.color.transfer == out.transfer && p.color.matrix == out.matrix;
+            }, 5000), name);
+            QFile::remove(QString::fromStdString(o.path));
+        }
+    }
+
     // The whole way as with the mouse: crop, scale and a range, File > Export, and what is in the file
     void exportingEdited()
     {

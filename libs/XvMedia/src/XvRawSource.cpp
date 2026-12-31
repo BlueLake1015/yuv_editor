@@ -151,6 +151,63 @@ constexpr NamedSize NamedSizes[] = {
     {"1080i", 1920, 1080},  {"1440p", 2560, 1440},  {"2160p", 3840, 2160},  {"4320p", 7680, 4320},  {"uhd", 3840, 2160},   {"4k", 3840, 2160},
     {"8k", 7680, 4320},     {"fhd", 1920, 1080}};
 
+// Words for colours in names. The first one of a value is the one that xvRawNameFor() writes.
+template <class T>
+struct Word {
+    const char *word;
+    T value;
+};
+constexpr Word<XvMatrix> MatrixWords[] = {{"bt2020", XvMatrix::BT2020}, {"rec2020", XvMatrix::BT2020}, {"bt709", XvMatrix::BT709}, {"rec709", XvMatrix::BT709},
+                                          {"bt601", XvMatrix::BT601}, {"rec601", XvMatrix::BT601}, {"smpte240m", XvMatrix::SMPTE240M}, {"fcc", XvMatrix::FCC},
+                                          {"ycgco", XvMatrix::YCgCo}};
+constexpr Word<XvTransfer> TransferWords[] = {{"pq", XvTransfer::PQ}, {"hdr10", XvTransfer::PQ}, {"st2084", XvTransfer::PQ}, {"smpte2084", XvTransfer::PQ},
+                                              {"hlg", XvTransfer::HLG}, {"sdr", XvTransfer::BT709}, {"srgb", XvTransfer::SRGB}, {"gamma22", XvTransfer::Gamma22},
+                                              {"gamma28", XvTransfer::Gamma28}, {"linear", XvTransfer::Linear}};
+constexpr Word<XvPrimaries> PrimariesWords[] = {{"prim709", XvPrimaries::BT709}, {"prim525", XvPrimaries::BT601_525}, {"prim625", XvPrimaries::BT601_625},
+                                                {"prim2020", XvPrimaries::BT2020}, {"dcip3", XvPrimaries::DciP3}, {"displayp3", XvPrimaries::DisplayP3},
+                                                {"prim470m", XvPrimaries::BT470M}, {"primfilm", XvPrimaries::Film}};
+constexpr Word<XvChromaSite> SiteWords[] = {{"sitecenter", XvChromaSite::Center}, {"sitetopleft", XvChromaSite::TopLeft}, {"sitetop", XvChromaSite::Top},
+                                            {"sitebottomleft", XvChromaSite::BottomLeft}, {"sitebottom", XvChromaSite::Bottom}};
+
+template <class T, size_t N>
+bool readWord(const Word<T> (&words)[N], const std::string &word, T &value)
+{
+    for (const Word<T> &w : words)
+        if (word == w.word) {
+            value = w.value;
+            return true;
+        }
+    return false;
+}
+
+template <class T, size_t N>
+std::string wordFor(const Word<T> (&words)[N], T value)
+{
+    for (const Word<T> &w : words)
+        if (value == w.value)
+            return std::string("_") + w.word;
+    return {};
+}
+
+// Where "1920x1080_25fps_..." begins, which xvRawNameFor() has written; npos if there is no such part
+size_t ownPart(const std::string &name)
+{
+    const auto digit = [&](size_t i) { return std::isdigit(static_cast<unsigned char>(name[i])) != 0; };
+    for (size_t end = name.rfind("fps_"); end != name.npos && end > 0; end = name.rfind("fps_", end - 1)) {
+        size_t i = end;
+        const auto skip = [&](bool point) {
+            const size_t from = i;
+            while (i > 0 && (digit(i - 1) || (point && name[i - 1] == '.')))
+                --i;
+            return i < from;
+        };
+        const auto skipChar = [&](char c) { return i > 0 && name[i - 1] == c ? --i, true : false; };
+        if (skip(true) && skipChar('_') && skip(false) && skipChar('x') && skip(false) && (i == 0 || !std::isalnum(static_cast<unsigned char>(name[i - 1]))))
+            return i;
+    }
+    return name.npos;
+}
+
 } // namespace
 
 std::unique_ptr<XvSource> xvOpenRaw(const std::string &path, const XvRawOptions &options, std::string &error)
@@ -179,7 +236,11 @@ XvRawGuess xvGuessRaw(const std::string &path)
     g.options.width = 1920;
     g.options.height = 1080;
     g.options.frameRate = {25, 1};
-    const std::string name = lower(fromPath(toPath(path).filename()));
+    std::string name = lower(fromPath(toPath(path).filename()));
+    // What the program has written into the name is complete. The words before it are from the name of the video
+    // that was exported, which may have had another size, format and colours.
+    if (const size_t own = ownPart(name); own != name.npos)
+        name.erase(0, own);
 
     // The longest format name between two separators, since some contain "_" themselves
     const auto separates = [&](size_t i) { return i >= name.size() || !std::isalnum(static_cast<unsigned char>(name[i])); };
@@ -260,21 +321,20 @@ XvRawGuess xvGuessRaw(const std::string &path)
             const double number = std::atof(w.c_str());
             if (unit == "fps" || unit == "hz")
                 setRate(number);
+            else if (unit == "nits")
+                color.peakNits = number;
             else if (unit == "bit" || unit == "bits" || unit == "b" || unit == "bpp" || unit == "bpc")
                 depth = int(number);
         }
         if (w == "420" || w == "422" || w == "444" || w == "400" || w == "440" || w == "411")
             sampling = w;
-        else if (w == "pq" || w == "hdr10" || w == "st2084" || w == "smpte2084")
-            color.transfer = XvTransfer::PQ;
-        else if (w == "hlg")
-            color.transfer = XvTransfer::HLG;
-        else if (w == "bt2020" || w == "rec2020")
-            color.matrix = XvMatrix::BT2020, color.primaries = XvPrimaries::BT2020;
-        else if (w == "bt709" || w == "rec709")
-            color.matrix = XvMatrix::BT709, color.primaries = XvPrimaries::BT709;
-        else if (w == "bt601" || w == "rec601")
-            color.matrix = XvMatrix::BT601;
+        else if (readWord(MatrixWords, w, color.matrix)) {
+            if (color.matrix == XvMatrix::BT2020)
+                color.primaries = XvPrimaries::BT2020;
+            else if (color.matrix == XvMatrix::BT709)
+                color.primaries = XvPrimaries::BT709;
+        } else if (readWord(TransferWords, w, color.transfer) || readWord(PrimariesWords, w, color.primaries) || readWord(SiteWords, w, color.site)) {
+        }
         else if (w == "full" || w == "fullrange" || w == "pc")
             color.range = XvRange::Full;
     }
@@ -298,11 +358,18 @@ std::string xvRawNameFor(int width, int height, XvRational rate, const XvFormat 
     if (number.back() == '.')
         number.pop_back();
     std::string s = std::to_string(width) + "x" + std::to_string(height) + "_" + number + "fps_" + format.id;
-    const XvColorInfo usual = xvResolveColor({}, width, height), c = xvResolveColor(color, width, height);
-    if (c.matrix != usual.matrix)
-        s += c.matrix == XvMatrix::BT2020 ? "_bt2020" : c.matrix == XvMatrix::BT709 ? "_bt709" : c.matrix == XvMatrix::BT601 ? "_bt601" : "";
-    if (c.isHdr())
-        s += c.transfer == XvTransfer::PQ ? "_pq" : "_hlg";
+    // Only what a reader would not assume anyway
+    const XvColorInfo c = xvResolveColor(color, width, height);
+    if (c.matrix != xvResolveColor({}, width, height).matrix)
+        s += wordFor(MatrixWords, c.matrix);
+    if (c.transfer != XvTransfer::BT709)
+        s += wordFor(TransferWords, c.transfer);
+    if (c.primaries != xvResolveColor({.matrix = c.matrix, .transfer = c.transfer}, width, height).primaries)
+        s += wordFor(PrimariesWords, c.primaries);
+    if (c.site != XvChromaSite::Left && (format.log2ChromaW || format.log2ChromaH))
+        s += wordFor(SiteWords, c.site);
+    if (c.transfer == XvTransfer::PQ && c.peakNits >= 1)
+        s += "_" + std::to_string(std::lround(c.peakNits)) + "nits";
     if (c.range == XvRange::Full)
         s += "_full";
     return s;

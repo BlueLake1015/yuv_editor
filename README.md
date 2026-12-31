@@ -28,7 +28,8 @@ these formats.
 | Export | Ctrl+E: current frame, marked range or everything; one `.yuv`, a `.y4m`, or one file per frame |
 
 Exported files get names that contain the size, frame rate, format and colours, so that they open
-without questions later. A YUV file itself does not store any of this.
+without questions later. A YUV file itself does not store any of this, and Y4M does not store whether
+it is HDR. So do not remove this part of the name.
 
 **While playing**, colours are only converted for what the window shows, and not larger than on the
 screen, so that 4K HDR plays in time. A paused picture and exported files are always complete. If the

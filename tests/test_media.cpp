@@ -276,6 +276,9 @@ void names()
         {"cam_640x480_30fps.y10p", 640, 480, 30, "gray10mipi"},
         {"alpha_1280x720_y410.raw", 1280, 720, 25, "y410le"},
         {"jpeg_1280x720_yuvj422p.yuv", 1280, 720, 25, "yuv422p"},
+        // Exported from a video with a name that says something else
+        {"Movie.2160p50.HDR10.10bit.yuv420p10le_1920x1080_25fps_nv12.yuv", 1920, 1080, 25, "nv12"},
+        {"clip_3840x2160_60fps_p010le_pq_1280x720_30fps_yuv420p_000123.yuv", 1280, 720, 30, "yuv420p"},
         {"test_4k_i420.yuv", 3840, 2160, 25, "yuv420p"}};
     for (const auto &[name, w, h, fps, format] : cases) {
         const XvRawGuess g = xvGuessRaw(std::string("/some/1x1_dir/") + name);
@@ -288,14 +291,18 @@ void names()
     CHECK(xvLooksRaw("a.yuv") && xvLooksRaw("a.NV12") && xvLooksRaw("b.v210") && !xvLooksRaw("a.mp4") && !xvLooksRaw("a.y4m") && !xvLooksRaw("a"));
     // Names that the program makes are understood completely
     for (const XvFormat &f : xvFormats())
-        for (XvColorInfo c : {xvColorSdr709(), xvColorSdr601(false), xvColorHdr10(), xvColorHlg(), xvColorSdr2020()}) {
+        for (XvColorInfo c : {xvColorSdr709(), xvColorSdr601(false), xvColorHdr10(), xvColorHlg(), xvColorSdr2020(),
+                              XvColorInfo{XvMatrix::BT709, XvPrimaries::DisplayP3, XvTransfer::SRGB}, XvColorInfo{XvMatrix::BT2020, XvPrimaries::DciP3, XvTransfer::PQ},
+                              XvColorInfo{XvMatrix::YCgCo, XvPrimaries::BT709, XvTransfer::Gamma22}, XvColorInfo{XvMatrix::BT601, XvPrimaries::BT601_625, XvTransfer::Linear}}) {
             c.range = f.depth == 8 ? XvRange::Full : XvRange::Limited;
+            c.site = f.log2ChromaH ? XvChromaSite::TopLeft : XvChromaSite::Left;
+            c.peakNits = c.transfer == XvTransfer::PQ ? 1200 : 0;
             c = xvResolveColor(c, 1920, 1080);
-            const std::string name = "My clip 2_" + xvRawNameFor(1920, 1080, {30000, 1001}, f, c) + ".yuv";
+            const std::string name = "My HDR10 720p 12bit bt2020 full clip 2_" + xvRawNameFor(1920, 1080, {30000, 1001}, f, c) + ".yuv";
             const XvRawGuess g = xvGuessRaw(name);
             const XvColorInfo got = xvResolveColor(g.options.color, g.options.width, g.options.height);
             CHECK(g.options.format == &f && g.options.width == 1920 && g.options.height == 1080 && g.options.frameRate == (XvRational{30000, 1001})
-                      && got.matrix == c.matrix && got.transfer == c.transfer && got.range == c.range && got.primaries == c.primaries,
+                      && got == c,
                   "%s: %s", name.c_str(), g.options.format->id.c_str());
         }
 }
@@ -356,6 +363,19 @@ void exporting()
             CHECK(numberIn(back->read(i, error)) == i + 3, "%s", format);
         removeFile(o.path);
     }
+    // Its header cannot say that it is HDR; the name does
+    o.settings.format = xvFindFormat("yuv420p10le");
+    o.settings.color = xvColorHdr10();
+    for (const bool named : {true, false}) {
+        o.path = temporary(named ? "clip_" + xvRawNameFor(Width, Height, o.frameRate, *o.settings.format, xvDescribeOutput(Width, Height, {}, o.settings).color) + ".y4m"
+                                 : std::string("clip.y4m"));
+        const auto back = xvExport(*source, o, {}).ok ? xvOpenFFmpeg(o.path, {}, error) : nullptr;
+        CHECK(back && back->info().color.range == XvRange::Limited && back->info().color.isHdr() == named, "%s", o.path.c_str());
+        if (back && named)
+            CHECK(back->read(0, error).color.transfer == XvTransfer::PQ && back->info().color.matrix == XvMatrix::BT2020 && back->info().color.peakNits == 203);
+        removeFile(o.path);
+    }
+    o.settings.color = {};
     o.settings.format = xvFindFormat("nv12");
     CHECK(!xvExport(*source, o, {}).ok && !xvFitsY4m(*xvFindFormat("nv12")));
 
