@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <future>
+#include <numeric>
 #include <thread>
 #include <vector>
 
@@ -33,6 +35,23 @@ std::string y4mTag(const XvFormat &f, XvChromaSite site)
     if (sampling == "4:2:2" || sampling == "4:4:4")
         return (sampling == "4:2:2" ? "422" : "444") + (f.depth > 8 ? "p" + deep : "");
     return sampling == "4:1:1" ? "411" : "";
+}
+
+// The shape of a pixel after cropping and scaling. Square ones stay square, also if the picture is stretched.
+XvRational aspectOf(const XvSourceInfo &info, const XvProcessSettings &s, const XvOutputDescription &out)
+{
+    const XvRational from = info.pixelAspect;
+    if (from.num <= 0 || from.den <= 0 || from.num == from.den)
+        return {1, 1};
+    const int64_t width = s.crop.isEmpty() ? info.width : std::min(s.crop.width, info.width - std::max(s.crop.x, 0));
+    const int64_t height = s.crop.isEmpty() ? info.height : std::min(s.crop.height, info.height - std::max(s.crop.y, 0));
+    int64_t num = from.num * width * out.height, den = from.den * height * out.width;
+    if (std::llabs(num - den) * 100 < den) // scaled to square pixels, as well as whole numbers allow
+        return {1, 1};
+    const int64_t common = std::gcd(num, den);
+    num /= common, den /= common;
+    for (; num > 65535 || den > 65535; num = (num + 1) / 2, den = (den + 1) / 2) { }
+    return {int(num), int(den)};
 }
 
 bool sameFile(const std::filesystem::path &a, const std::filesystem::path &b)
@@ -91,27 +110,26 @@ XvExportResult xvExport(XvSource &source, const XvExportOptions &o, const std::f
     if (!failed && space.available < uint64_t(total) * layout.size)
         return fail("There is not enough space on the disk: " + std::to_string((uint64_t(total) * layout.size >> 20) + 1) + " MB are needed");
 
-    // Written under another name until everything is there
-    const std::filesystem::path part = toPath(o.path + ".part");
-    std::vector<std::filesystem::path> written;
+    // Written under other names until everything is there, so that files that exist already stay as they are until then
+    std::vector<std::string> names;
     std::ofstream file;
-    const auto openFile = [&](const std::filesystem::path &path) {
-        file = std::ofstream(path, std::ios::binary | std::ios::trunc);
+    const auto openFile = [&](const std::string &name) {
+        names.push_back(name);
+        file = std::ofstream(toPath(name + ".part"), std::ios::binary | std::ios::trunc);
         return bool(file);
     };
     const auto discard = [&] {
         file.close();
-        if (single)
-            std::filesystem::remove(part, failed);
-        for (const auto &path : written)
-            std::filesystem::remove(path, failed);
+        for (const std::string &name : names)
+            std::filesystem::remove(toPath(name + ".part"), failed);
     };
-    if (single && !openFile(part))
+    if (single && !openFile(o.path))
         return fail("The file cannot be written");
     if (o.kind == XvExportKind::Y4m) {
         const XvRational rate = o.frameRate.num > 0 && o.frameRate.den > 0 ? o.frameRate : info.frameRate;
+        const XvRational aspect = aspectOf(info, o.settings, out);
         const std::string header = "YUV4MPEG2 W" + std::to_string(out.width) + " H" + std::to_string(out.height) + " F" + std::to_string(rate.num)
-            + ":" + std::to_string(rate.den) + " Ip A1:1 C" + y4mTag(*format, out.color.site)
+            + ":" + std::to_string(rate.den) + " Ip A" + std::to_string(aspect.num) + ":" + std::to_string(aspect.den) + " C" + y4mTag(*format, out.color.site)
             + (out.color.range == XvRange::Full ? " XCOLORRANGE=FULL\n" : " XCOLORRANGE=LIMITED\n");
         file.write(header.data(), std::streamsize(header.size()));
         result.bytes += header.size();
@@ -152,9 +170,13 @@ XvExportResult xvExport(XvSource &source, const XvExportOptions &o, const std::f
         if (!result.error.empty())
             continue;
         if (!single) {
-            written.push_back(toPath(xvFramePath(o.path, o.first + result.frames)));
-            if (!openFile(written.back())) {
-                result.error = "The file " + fromPath(written.back()) + " cannot be written";
+            const std::string name = xvFramePath(o.path, o.first + result.frames);
+            if (sameFile(toPath(name), toPath(info.path))) {
+                result.error = "The exported file " + name + " would replace the video that is open";
+                continue;
+            }
+            if (!openFile(name)) {
+                result.error = "The file " + name + " cannot be written";
                 continue;
             }
         }
@@ -176,10 +198,12 @@ XvExportResult xvExport(XvSource &source, const XvExportOptions &o, const std::f
             result.error = "Canceled";
         }
     }
-    if (result.error.empty() && single) {
-        file.close();
-        if (file)
-            std::filesystem::rename(part, target, failed);
+    if (result.error.empty()) {
+        if (single)
+            file.close();
+        failed.clear();
+        for (size_t i = 0; i < names.size() && file && !failed; ++i)
+            std::filesystem::rename(toPath(names[i] + ".part"), toPath(names[i]), failed);
         if (!file || failed)
             result.error = "The file cannot be written" + (failed ? ": " + failed.message() : std::string());
     }

@@ -41,7 +41,8 @@ XVMEDIA_API std::string xvFramePath(const std::string &path, int64_t frame);
 XVMEDIA_API uint64_t xvExportSize(const XvSourceInfo &info, const XvExportOptions &options);
 
 // Writes frames from `source`. `progress` gets the number of finished frames and returns false
-// to cancel. The file appears under its name when it is complete; nothing remains otherwise.
+// to cancel. The files appear under their names when everything is complete; otherwise nothing
+// remains, and files that existed before are not changed.
 XVMEDIA_API XvExportResult xvExport(XvSource &source, const XvExportOptions &options, const std::function<bool(int64_t done, int64_t total)> &progress);
 
 } // namespace xv

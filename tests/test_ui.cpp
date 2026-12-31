@@ -14,6 +14,7 @@
 #include <QElapsedTimer>
 #include <QGroupBox>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
 #include <QSignalSpy>
@@ -22,6 +23,8 @@
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QtTest>
+
+#include <cstring>
 
 using namespace xv;
 
@@ -394,6 +397,95 @@ private slots:
         QVERIFY(panel->settings() == nothing);
     }
 
+    void cropAndScale()
+    {
+        MainWindow w;
+        w.show();
+        QVERIFY(w.openMedia(clip("h264_bframes.mp4")) && waitFor(w, 0)); // 320 x 192, 4:2:0
+        Panel *panel = w.panel();
+        const auto group = [&](const char *title) {
+            for (QGroupBox *g : panel->findChildren<QGroupBox *>())
+                if (g->title() == QLatin1String(title))
+                    return g;
+            return static_cast<QGroupBox *>(nullptr);
+        };
+        const auto crop = [&] { return panel->settings().crop; };
+        const auto size = [&] { return QSize(panel->settings().width, panel->settings().height); };
+        const auto shows = [&](int width, int height) {
+            return QTest::qWaitFor([&] { return w.player()->shown().result.width() == width && w.player()->shown().result.height() == height; }, 3000);
+        };
+        QComboBox *aspect = child<QComboBox>(panel, QStringLiteral("Crop"), 0), *preset = child<QComboBox>(panel, QStringLiteral("Scale"), 0);
+        auto *keep = group("Scale")->findChild<QCheckBox *>();
+
+        // The largest rectangle with this aspect ratio, in the middle, on even positions
+        group("Crop")->setChecked(true);
+        choose(aspect, QStringLiteral("1:1"));
+        QVERIFY((crop() == XvRect{64, 0, 192, 192}) && shows(192, 192));
+        choose(aspect, QStringLiteral("16:9"));
+        QVERIFY(crop() == (XvRect{0, 6, 320, 180}));
+
+        // With the mouse: a corner, an edge, and beyond the picture
+        w.canvas()->setZoom(1);
+        const QPoint origin(qRound((w.canvas()->width() - 320) / 2.0), qRound((w.canvas()->height() - 192) / 2.0));
+        const auto drag = [&](QPoint from, QPoint to) {
+            QTest::mousePress(w.canvas(), Qt::LeftButton, {}, origin + from);
+            QTest::mouseMove(w.canvas(), origin + (from + to) / 2);
+            QTest::mouseMove(w.canvas(), origin + to);
+            QTest::mouseRelease(w.canvas(), Qt::LeftButton, {}, origin + to);
+        };
+        drag({0, 6}, {41, 27});
+        QVERIFY(crop() == (XvRect{42, 28, 278, 158}));
+        const XvRect before = crop();
+        drag({320, 100}, {250, 100});
+        QVERIFY(crop() == (XvRect{before.x, before.y, 250 - before.x, before.height}));
+        drag({150, 186}, {150, 500});
+        QCOMPARE(crop().y + crop().height, 192);
+        QVERIFY(shows(crop().width, crop().height));
+
+        // Scaling begins with the size of the crop, and follows it afterwards
+        const auto isTrue = [&] { return std::abs(double(size().width()) / size().height() - double(crop().width) / crop().height) < 0.02; };
+        group("Scale")->setChecked(true);
+        QCOMPARE(size(), QSize(crop().width, crop().height));
+        child<QSpinBox>(panel, QStringLiteral("Scale"), 0)->setValue(800);
+        QVERIFY(isTrue() && size().width() == 800);
+        choose(aspect, QStringLiteral("1:1"));
+        QCOMPARE(size(), QSize(800, 800));
+        QVERIFY(shows(800, 800));
+        choose(aspect, QStringLiteral("4:3"));
+        QVERIFY(isTrue() && size().width() == 800);
+        child<QSpinBox>(panel, QStringLiteral("Scale"), 1)->setValue(300);
+        QVERIFY(isTrue() && size().height() == 300);
+        child<QSpinBox>(panel, QStringLiteral("Crop"), 2)->setValue(100);
+        QVERIFY(isTrue());
+        drag({int(crop().x) + 100, 100}, {int(crop().x) + 160, 100});
+        QVERIFY(crop().width == 160 && isTrue());
+
+        // Presets
+        choose(aspect, QStringLiteral("16:9"));
+        choose(preset, QStringLiteral("50 %"));
+        QCOMPARE(size(), QSize(160, 90));
+        choose(preset, QStringLiteral("Full HD"));
+        QCOMPARE(size(), QSize(1920, 1080));
+        choose(aspect, QStringLiteral("1:1"));
+        choose(preset, QStringLiteral("Full HD")); // fits into it
+        QCOMPARE(size(), QSize(1080, 1080));
+        keep->setChecked(false);
+        choose(preset, QStringLiteral("CIF")); // exactly, stretched because the user wants it
+        QCOMPARE(size(), QSize(352, 288));
+        choose(aspect, QStringLiteral("16:9"));
+        QCOMPARE(size(), QSize(352, 288));
+        QVERIFY(shows(352, 288));
+        keep->setChecked(true);
+        QCOMPARE(size(), QSize(352, 198));
+
+        // Without the crop, and without scaling
+        group("Crop")->setChecked(false);
+        QVERIFY(crop().isEmpty());
+        QCOMPARE(size(), QSize(352, 212)); // 320 x 192 again
+        group("Scale")->setChecked(false);
+        QVERIFY(shows(320, 192) && w.player()->shown().result.depth() == 8);
+    }
+
     void views()
     {
         MainWindow w;
@@ -466,6 +558,116 @@ private slots:
         o.first = 0;
         o.last = 0;
         QVERIFY(!w.exportTo(o).isEmpty()); // would replace the open file
+    }
+
+    // The whole way as with the mouse: crop, scale and a range, File > Export, and what is in the file
+    void exportingEdited()
+    {
+        MainWindow w;
+        w.show();
+        QVERIFY(w.openMedia(clip("h264_bframes.mp4")) && waitFor(w, 0));
+        Panel *panel = w.panel();
+        for (const char *title : {"Crop", "Scale"})
+            for (QGroupBox *g : panel->findChildren<QGroupBox *>())
+                if (g->title() == QLatin1String(title))
+                    g->setChecked(true);
+        child<QSpinBox>(panel, QStringLiteral("Crop"), 0)->setValue(40);
+        child<QSpinBox>(panel, QStringLiteral("Crop"), 1)->setValue(20);
+        child<QSpinBox>(panel, QStringLiteral("Crop"), 2)->setValue(200);
+        child<QSpinBox>(panel, QStringLiteral("Crop"), 3)->setValue(100);
+        child<QSpinBox>(panel, QStringLiteral("Scale"), 0)->setValue(300);
+        frameBox(w)->setValue(20);
+        action(w, QStringLiteral("Mark &start of the range"))->trigger();
+        frameBox(w)->setValue(34);
+        action(w, QStringLiteral("Mark &end of the range"))->trigger();
+        frameBox(w)->setValue(27);
+
+        XvProcessSettings expected;
+        expected.crop = {40, 20, 200, 100};
+        expected.width = 300;
+        expected.height = 150;
+        std::string error;
+        const auto original = xvOpenFFmpeg(clip("h264_bframes.mp4").toStdString(), {}, error);
+        QVERIFY(original);
+        struct Case {
+            const char *kind, *format, *frames, *file;
+            int first, last;
+        };
+        for (const Case &c : {Case{"One file with", "nv12", "Marked range", "edited.yuv", 20, 34}, {"Y4M", "yuv422p10le", "All", "edited.y4m", 0, 99},
+                              {"One file per frame", "yuyv422", "Marked range", "edited.yuv", 20, 34}, {"One file per frame", "nv16", "Marked range", "edited.yuv", 20, 34},
+                              {"One file with", "yuv420p", "Current frame", "frame.yuv", 27, 27}}) {
+            // What a user does in the windows that appear
+            QStringList windows;
+            QTimer user;
+            connect(&user, &QTimer::timeout, &w, [&] {
+                QWidget *top = QApplication::activeModalWidget();
+                if (auto *dialog = qobject_cast<ExportDialog *>(top)) {
+                    windows << QStringLiteral("export");
+                    const auto click = [&](const char *text) {
+                        for (QPushButton *b : dialog->findChildren<QPushButton *>())
+                            if (b->text() == QLatin1String(text) && b->isEnabled())
+                                b->click();
+                    };
+                    click(c.frames);
+                    for (QComboBox *box : dialog->findChildren<QComboBox *>())
+                        if (auto *format = qobject_cast<FormatBox *>(box)) {
+                            format->setFormat(xvFindFormat(c.format));
+                            emit format->formatChanged();
+                        } else {
+                            choose(box, QLatin1String(c.kind));
+                        }
+                    for (QLineEdit *line : dialog->findChildren<QLineEdit *>())
+                        if (!qobject_cast<QAbstractSpinBox *>(line->parent()) && !qobject_cast<QComboBox *>(line->parent()))
+                            line->setText(m_dir.filePath(QLatin1String(c.file)));
+                    save(dialog, "export_edited");
+                    // Not from here: this timer has to answer the question that may follow
+                    for (QPushButton *b : dialog->findChildren<QPushButton *>())
+                        if (b->text() == QStringLiteral("Export"))
+                            QTimer::singleShot(0, b, &QPushButton::click);
+                } else if (auto *box = qobject_cast<QMessageBox *>(top)) {
+                    windows << box->text();
+                    box->button(box->standardButtons() & QMessageBox::Yes ? QMessageBox::Yes : QMessageBox::Ok)->click();
+                }
+            });
+            user.start(50);
+            action(w, QStringLiteral("&Export..."))->trigger();
+            user.stop();
+            QCOMPARE(windows.value(windows.size() - 1), QStringLiteral("The export is finished."));
+            // The second time the files are there already
+            QCOMPARE(windows.contains(QStringLiteral("15 of the files exist already, for example edited_000020.yuv. Replace them?")), QLatin1String(c.format) == QLatin1String("nv16"));
+            QCOMPARE(int(windows.size()), QLatin1String(c.format) == QLatin1String("nv16") ? 3 : 2);
+
+            // The files hold exactly the edited frames
+            expected.format = xvFindFormat(c.format);
+            const XvProcessor processor(expected);
+            const std::string path = m_dir.filePath(QLatin1String(c.file)).toStdString();
+            const bool y4m = QLatin1String(c.kind) == QLatin1String("Y4M"), single = QLatin1String(c.kind) != QLatin1String("One file per frame");
+            XvRawOptions raw;
+            raw.format = expected.format;
+            raw.width = 300;
+            raw.height = 150;
+            std::unique_ptr<XvSource> file;
+            for (int i = c.first; i <= c.last; ++i) {
+                if (!file || !single)
+                    file = y4m ? xvOpenFFmpeg(path, {}, error) : xvOpenRaw(single ? path : xvFramePath(path, i), raw, error);
+                QVERIFY2(file, error.c_str());
+                QCOMPARE(int(file->info().frameCount), single ? c.last - c.first + 1 : 1);
+                const XvPicture got = file->read(single ? i - c.first : 0, error), want = processor.process(original->read(i, error));
+                QVERIFY(got.isValid() && got.width() == want.width() && got.height() == want.height() && got.depth() == want.depth());
+                for (int plane = 0; plane < 3; ++plane)
+                    for (int y = 0; y < want.planeHeight(plane); ++y)
+                        QVERIFY2(!std::memcmp(got.row(plane, y), want.row(plane, y), size_t(want.planeWidth(plane)) * 2),
+                                 qPrintable(QStringLiteral("%1 frame %2 plane %3 row %4").arg(QLatin1String(c.format)).arg(i).arg(plane).arg(y)));
+            }
+            // And the window shows the same picture
+            QVERIFY(QTest::qWaitFor([&] {
+                const ShownFrame &f = w.player()->shown();
+                return f.frame == 27 && f.result.width() == 300 && f.result.depth() == expected.format->depth && f.result.log2ChromaH() == expected.format->log2ChromaH;
+            }, 5000));
+            const XvPicture want = processor.process(original->read(27, error));
+            for (int y = 0; y < want.height(); ++y)
+                QVERIFY(!std::memcmp(w.player()->shown().result.row(0, y), want.row(0, y), size_t(want.width()) * 2));
+        }
     }
 
     void dialogs()

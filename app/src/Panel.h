@@ -52,6 +52,7 @@ private:
     void updateState();
     void applyAspect();
     void applyScalePreset();
+    void followCrop(); // the size after scaling
     xv::XvColorInfo target() const;
     xv::XvColorInfo sourceColor() const;
     xv::XvRect cropRect() const;

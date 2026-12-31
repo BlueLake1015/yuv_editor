@@ -370,8 +370,81 @@ void exporting()
         removeFile(path);
     }
 
+    // Files that exist already stay as they are if it is canceled, and are replaced only at the end
+    const std::string old = xvFramePath(o.path, 4);
+    std::ofstream(old) << "old";
+    r = xvExport(*source, o, [&](int64_t done, int64_t) { return done < 4; });
+    CHECK(r.canceled && fs::file_size(old) == 3 && !fs::exists(xvFramePath(o.path, 3)) && !fs::exists(old + ".part"));
+    r = xvExport(*source, o, [&](int64_t done, int64_t total) { return done == total || fs::file_size(old) == 3; });
+    CHECK(r.ok && fs::file_size(old) == frame, "%s", r.error.c_str());
+    for (int i = 3; i <= 8; ++i)
+        removeFile(xvFramePath(o.path, i));
+    // A frame may have the name of the video that is open
+    const std::string open = temporary("video_000005.yuv");
+    fs::copy_file(input, open);
+    o.path = temporary("video.yuv");
+    {
+        const auto same = xvOpenRaw(open, rawOptions("yuv420p"), error);
+        CHECK(same && !xvExport(*same, o, {}).ok && contentOf(open) == all && !fs::exists(xvFramePath(o.path, 3)));
+    }
+    removeFile(open);
+
+    // Every frame of a range, cropped, scaled and in another format, is what XvProcessor makes
+    o = {};
+    o.path = temporary("edited.yuv");
+    o.first = 5;
+    o.last = 24;
+    o.settings.crop = {31, 17, 222, 140};
+    o.settings.width = 333;
+    o.settings.height = 210;
+    o.settings.filter = XvFilter::Lanczos;
+    o.settings.format = xvFindFormat("p010le");
+    r = xvExport(*source, o, {});
+    XvRawOptions edited = rawOptions("p010le");
+    edited.width = 333;
+    edited.height = 210;
+    {
+        const auto back = xvOpenRaw(o.path, edited, error);
+        CHECK(r.ok && back && back->info().frameCount == 20 && back->info().note.empty(), "%s %s", r.error.c_str(), error.c_str());
+        const XvProcessor processor(o.settings);
+        for (int i = 0; back && i < 20; ++i)
+            CHECK(difference(back->read(i, error), processor.process(source->read(i + 5, error))) == 0, "frame %d", i);
+    }
+    removeFile(o.path);
+
+    // The shape of the pixels: PAL has 16:15, and 768 x 576 are square ones
+    const std::string pal = temporary("pal.y4m");
+    {
+        std::ofstream out(pal, std::ios::binary);
+        out << "YUV4MPEG2 W720 H576 F25:1 Ip A16:15 C420mpeg2\nFRAME\n" << std::string(720 * 576 * 3 / 2, '\x80');
+    }
+    {
+        const auto wide = xvOpenFFmpeg(pal, {}, error);
+        CHECK(wide && wide->info().pixelAspect == (XvRational{16, 15}), "%s", error.c_str());
+        const std::tuple<XvRect, int, int, XvRational> shapes[] = {
+            {{}, 0, 0, {16, 15}}, {{100, 50, 400, 300}, 0, 0, {16, 15}}, {{}, 768, 576, {1, 1}}, {{}, 360, 576, {32, 15}}, {{0, 0, 360, 576}, 720, 576, {8, 15}}};
+        for (const auto &[crop, width, height, shape] : shapes) {
+            XvExportOptions y;
+            y.path = temporary("shape.y4m");
+            y.kind = XvExportKind::Y4m;
+            y.settings.format = xvFindFormat("yuv420p");
+            y.settings.crop = crop;
+            y.settings.width = width;
+            y.settings.height = height;
+            const bool ok = wide && xvExport(*wide, y, {}).ok;
+            const auto back = ok ? xvOpenFFmpeg(y.path, {}, error) : nullptr;
+            CHECK(back && back->info().pixelAspect == shape, "%dx%d: %d:%d", width, height, back ? back->info().pixelAspect.num : 0,
+                  back ? back->info().pixelAspect.den : 0);
+        }
+        removeFile(temporary("shape.y4m"));
+    }
+    removeFile(pal);
+
     // Nothing remains after an error or when canceled
-    o.kind = XvExportKind::Raw;
+    o = {};
+    o.first = 3;
+    o.last = 8;
+    o.settings.format = xvFindFormat("yuv420p");
     o.path = temporary("canceled.yuv");
     r = xvExport(*source, o, [](int64_t done, int64_t) { return done < 2; });
     CHECK(!r.ok && r.canceled && !fs::exists(o.path) && !fs::exists(o.path + ".part"));

@@ -19,6 +19,7 @@
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSet>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStorageInfo>
@@ -537,9 +538,25 @@ XvExportOptions ExportDialog::options() const
 void ExportDialog::accept()
 {
     const XvExportOptions o = options();
-    const QString path = QString::fromStdString(o.kind == XvExportKind::FilePerFrame ? xvFramePath(o.path, o.first) : o.path);
-    if (QFileInfo::exists(path)
-        && QMessageBox::question(this, tr("Export"), tr("%1 exists already. Replace it?").arg(QFileInfo(path).fileName())) != QMessageBox::Yes)
+    QStringList existing;
+    if (o.kind == XvExportKind::FilePerFrame) {
+#ifdef Q_OS_WIN
+        const auto key = [](const QString &name) { return name.toCaseFolded(); };
+#else
+        const auto key = [](const QString &name) { return name; };
+#endif
+        QSet<QString> there;
+        for (const QString &name : QFileInfo(QString::fromStdString(o.path)).absoluteDir().entryList(QDir::Files | QDir::Hidden | QDir::System))
+            there.insert(key(name));
+        for (int64_t frame = o.first; frame <= o.last && !there.isEmpty(); ++frame)
+            if (const QString name = QFileInfo(QString::fromStdString(xvFramePath(o.path, frame))).fileName(); there.contains(key(name)))
+                existing << name;
+    } else if (QFileInfo::exists(QString::fromStdString(o.path))) {
+        existing << QFileInfo(QString::fromStdString(o.path)).fileName();
+    }
+    const QString question = existing.size() == 1 ? tr("%1 exists already. Replace it?").arg(existing.first())
+                                                  : tr("%1 of the files exist already, for example %2. Replace them?").arg(existing.size()).arg(existing.value(0));
+    if (!existing.isEmpty() && QMessageBox::question(this, tr("Export"), question) != QMessageBox::Yes)
         return;
     QDialog::accept();
 }

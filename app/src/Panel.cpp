@@ -237,12 +237,19 @@ QWidget *Panel::buildCrop()
         if (m_updating)
             return;
         emit cropToggled(on);
+        followCrop();
         edited();
     });
     for (QSpinBox *box : {m_cropX, m_cropY, m_cropW, m_cropH})
-        connect(box, &QSpinBox::valueChanged, this, &Panel::edited);
+        connect(box, &QSpinBox::valueChanged, this, [this] {
+            if (m_updating)
+                return;
+            followCrop();
+            edited();
+        });
     connect(m_aspect, &QComboBox::activated, this, [this] {
         applyAspect();
+        followCrop();
         edited();
     });
     return m_crop;
@@ -295,6 +302,13 @@ QWidget *Panel::buildScale()
             const QSignalBlocker block(m_width);
             m_width->setValue(std::max(1, int(std::lround(double(h) * c.width / std::max(c.height, 1) / 2)) * 2));
         }
+        edited();
+    });
+    connect(m_keepAspect, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_updating)
+            return;
+        if (on)
+            followCrop();
         edited();
     });
     connect(m_preset, &QComboBox::activated, this, [this] {
@@ -564,6 +578,7 @@ void Panel::setCrop(const XvRect &r)
     m_cropH->setValue(r.height);
     m_aspect->setCurrentIndex(0);
     m_updating = false;
+    followCrop();
     edited();
 }
 
@@ -584,6 +599,19 @@ void Panel::applyAspect()
     m_cropH->setValue(height);
     m_cropX->setValue(snap((m_info.width - width) / 2.0 + grid.width(), grid.width()) - grid.width());
     m_cropY->setValue(snap((m_info.height - height) / 2.0 + grid.height(), grid.height()) - grid.height());
+    m_updating = false;
+}
+
+void Panel::followCrop()
+{
+    const XvRect c = cropRect();
+    m_updating = true;
+    if (!m_scale->isChecked()) { // where scaling begins when it is switched on
+        m_width->setValue(c.width);
+        m_height->setValue(c.height);
+    } else if (m_keepAspect->isChecked()) { // otherwise the picture would be stretched
+        m_height->setValue(std::max(1, int(std::lround(double(m_width->value()) * c.height / std::max(c.width, 1) / 2)) * 2));
+    }
     m_updating = false;
 }
 
