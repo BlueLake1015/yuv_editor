@@ -30,6 +30,10 @@ these formats.
 Exported files get names that contain the size, frame rate, format and colours, so that they open
 without questions later. A YUV file itself does not store any of this.
 
+**While playing**, colours are only converted for what the window shows, and not larger than on the
+screen, so that 4K HDR plays in time. A paused picture and exported files are always complete. If the
+picture is shown smaller than it is, the values of the pixels appear when it is paused.
+
 **There is no sound**, and YUV files have no timestamps: a video with a variable frame rate is
 exported with every frame once.
 

@@ -1,8 +1,11 @@
 #include "XvFile.h"
 #include "XvMedia/XvSource.h"
 
+#include <XvPixel/XvParallel.h>
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -34,8 +37,13 @@ public:
         }
         std::error_code failed;
         const auto size = std::filesystem::file_size(toPath(path), failed);
-        m_file.open(toPath(path), std::ios::binary);
-        if (failed || !m_file) {
+        // Even a file that is in memory takes a while to copy with 4K: large frames are read in parts at the same time
+        m_files.resize(m_layout.size >= (size_t(4) << 20) ? 4 : 1);
+        for (std::ifstream &file : m_files) {
+            file.open(toPath(path), std::ios::binary);
+            failed = failed || !file ? std::make_error_code(std::errc::io_error) : failed;
+        }
+        if (failed) {
             error = "The file cannot be read";
             return false;
         }
@@ -66,10 +74,20 @@ public:
             return {};
         }
         m_buffer.resize(m_layout.size);
-        m_file.clear();
-        m_file.seekg(std::streamoff(m_options.offset + frame * (int64_t(m_layout.size) + m_options.gap)));
-        m_file.read(reinterpret_cast<char *>(m_buffer.data()), std::streamsize(m_buffer.size()));
-        if (size_t(m_file.gcount()) != m_buffer.size()) {
+        const int64_t start = m_options.offset + frame * (int64_t(m_layout.size) + m_options.gap);
+        const size_t part = (m_buffer.size() + m_files.size() - 1) / m_files.size();
+        std::atomic<size_t> got{0};
+        xvParallelFor(int(m_files.size()), 1, [&](int begin, int end) {
+            for (int i = begin; i < end; ++i) {
+                std::ifstream &file = m_files[size_t(i)];
+                const size_t at = size_t(i) * part;
+                file.clear();
+                file.seekg(std::streamoff(start + int64_t(at)));
+                file.read(reinterpret_cast<char *>(m_buffer.data() + at), std::streamsize(std::min(part, m_buffer.size() - at)));
+                got += size_t(file.gcount());
+            }
+        });
+        if (got != m_buffer.size()) {
             error = "Frame " + std::to_string(frame) + " cannot be read";
             return {};
         }
@@ -89,7 +107,7 @@ public:
 private:
     XvRawOptions m_options;
     XvFrameLayout m_layout;
-    std::ifstream m_file;
+    std::vector<std::ifstream> m_files;
     std::vector<uint8_t> m_buffer;
 };
 

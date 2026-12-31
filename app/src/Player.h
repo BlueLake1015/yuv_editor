@@ -6,6 +6,8 @@
 
 #include <QImage>
 #include <QObject>
+#include <QPoint>
+#include <QSize>
 #include <QTimer>
 
 #include <chrono>
@@ -13,6 +15,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 enum class ViewMode { Source, Split, Result };
@@ -34,6 +37,18 @@ struct ViewRequest {
 struct ShownFrame {
     int64_t frame = -1;
     xv::XvPicture source, result;
+    // While playing, `result` can be less than the whole result (XvPreview) or missing, if only the source is shown
+    xv::XvRectF area;    // what it shows of the whole result
+    QSize whole;         // size of the whole result
+    bool reduced = false; // made smaller: its samples are not those of the whole result
+    // Where the pixel (x, y) of the whole result is in `result`
+    std::optional<QPoint> inResult(int x, int y) const
+    {
+        const QPoint at(x - int(area.x), y - int(area.y));
+        if (reduced || !result.isValid() || at.x() < 0 || at.y() < 0 || at.x() >= result.width() || at.y() >= result.height())
+            return {};
+        return at;
+    }
     QImage image;
     ViewRequest view;      // that the image was made for
     int64_t frameCount = 0; // can become smaller when the end of the video is reached
@@ -120,6 +135,7 @@ private:
     bool m_clockRuns = false;
     Clock::time_point m_clockStart;
     int m_dropped = 0;
+    Clock::duration m_readTime{}, m_renderTime{}; // that a frame needs, an average
 
     ShownFrame m_shown; // only used by the thread of the window
     QTimer m_timer;

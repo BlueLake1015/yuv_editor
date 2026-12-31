@@ -636,6 +636,84 @@ void render()
     CHECK(pixel(16, 24)[1] == 255 && pixel(23, 31)[1] == 255 && pixel(15, 24)[1] == 0 && pixel(24, 24)[1] == 0 && pixel(16, 32)[1] == 0);
 }
 
+// While playing, only what the window shows is converted
+void preview()
+{
+    XvProcessSettings s;
+    s.color = xvColorSdr709();
+    s.format = xvFindFormat("yuv420p");
+    s.crop = {33, 20, 500, 300};
+    s.rounding = XvRounding::Ordered;
+    // Enlarged: the same samples as in the whole result
+    XvPicture source = noise(640, 360, *xvFindFormat("yuv420p10le"));
+    source.color = xvColorHdr10();
+    const XvPicture whole = XvProcessor(s).process(source);
+    for (const XvRectF &visible : {XvRectF{120.5, 60, 100, 70}, {0, 0, 90, 80}, {399, 230.25, 101, 69.75}, {-20, 100, 150, 100}}) {
+        const auto p = xvPreviewOf(s, 640, 360, visible, int(visible.width * 4), int(visible.height * 4));
+        CHECK(p && !p->reduced && p->wholeWidth == 500 && p->wholeHeight == 300);
+        if (!p)
+            continue;
+        const XvPicture part = XvProcessor(p->settings).process(source);
+        CHECK(part.color == whole.color && part.width() == int(p->area.width) && part.width() < 300);
+        const int left = int(p->area.x), top = int(p->area.y);
+        bool same = true;
+        for (int y = std::max(int(visible.y), 0); y < std::min(int(std::ceil(visible.y + visible.height)), 300); ++y)
+            for (int x = std::max(int(visible.x), 0); x < std::min(int(std::ceil(visible.x + visible.width)), 500); ++x) {
+                const bool inside = x >= left && y >= top && x < left + part.width() && y < top + part.height();
+                CHECK(inside, "%d %d", x, y);
+                for (int c = 0; inside && c < 3; ++c)
+                    same &= part.sample(c, x - left, y - top) == whole.sample(c, x, y);
+            }
+        CHECK(same, "%f %f", visible.x, visible.y);
+    }
+
+    // Smaller than it is: looks the same and is at the same place
+    const int w = 1920, h = 1080;
+    source = XvPicture(w, h, 10, 1, 1, true, false);
+    source.color = xvColorHdr10();
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const double wave = std::sin(x / 23.0) * std::cos(y / 31.0);
+            const bool box = x > 700 && x < 1000 && y > 300 && y < 500;
+            source.row(0, y)[x] = uint16_t(box ? 700 : 300 + 150 * wave + 100.0 * x / w);
+            source.row(1, y / 2)[x / 2] = uint16_t(512 + 60 * std::sin(y / 90.0));
+            source.row(2, y / 2)[x / 2] = uint16_t(box ? 600 : 512 + 60 * std::cos(x / 110.0));
+        }
+    s.crop = {};
+    const auto compare = [&](const XvRectF &visible, int width, int height) {
+        const XvPicture all = XvProcessor(s).process(source);
+        const auto p = xvPreviewOf(s, w, h, visible, width, height);
+        CHECK(p && p->reduced && p->wholeWidth == all.width() && p->wholeHeight == all.height());
+        if (!p)
+            return;
+        const XvPicture small = XvProcessor(p->settings).process(source);
+        CHECK(small.width() * small.height() < all.width() * all.height() * 3 / 4 && small.width() >= width - 1);
+        std::vector<uint8_t> a(size_t(width * height) * 4), b(a.size());
+        XvRenderer one, two;
+        one.render(all, {}, visible, width, height, a.data(), width * 4);
+        const double kx = small.width() / p->area.width, ky = small.height() / p->area.height;
+        two.render(small, {}, {(visible.x - p->area.x) * kx, (visible.y - p->area.y) * ky, visible.width * kx, visible.height * ky}, width, height,
+                   b.data(), width * 4);
+        double sum = 0;
+        for (size_t i = 0; i < a.size(); ++i)
+            sum += (a[i] - b[i]) * (a[i] - b[i]);
+        const double psnr = 10 * std::log10(255.0 * 255 / std::max(sum * 4 / 3 / double(a.size()), 1e-9));
+        std::printf("preview %dx%d: %.1f dB\n", width, height, psnr);
+        CHECK(psnr > 38, "%.1f dB", psnr);
+    };
+    compare({0, 0, w, h}, 640, 360);
+    compare({500.5, 200, 900, 506.25}, 640, 360);
+    s.crop = {101, 50, 1600, 900};
+    s.width = 1280, s.height = 720;
+    compare({300, 200, 700, 393.75}, 480, 270);
+
+    CHECK(!xvPreviewOf(s, w, h, {0, 0, 1280, 720}, 1200, 675));   // hardly smaller
+    CHECK(!xvPreviewOf(s, w, h, {100, 100, 100, 100}, 400, 400)); // scaled: the samples would be others
+    s.width = s.height = 0;
+    s.rounding = XvRounding::ErrorDiffusion;
+    CHECK(!xvPreviewOf(s, w, h, {100, 100, 100, 100}, 400, 400) && xvPreviewOf(s, w, h, {0, 0, 1600, 900}, 400, 225));
+}
+
 void parallel()
 {
     std::atomic<int64_t> sum{0};
@@ -654,6 +732,6 @@ void parallel()
 int main(int argc, char **argv)
 {
     return runCases({{"formats", formats}, {"layouts", layouts}, {"tiles", tiles}, {"roundTrip", roundTrip}, {"ffmpegLayout", ffmpegLayout}, {"ffmpegCodecs", ffmpegCodecs},
-                     {"depth", depth}, {"geometry", geometry}, {"color", color}, {"render", render}, {"parallel", parallel}},
+                     {"depth", depth}, {"geometry", geometry}, {"color", color}, {"render", render}, {"preview", preview}, {"parallel", parallel}},
                     argc > 1 ? argv[1] : "all");
 }

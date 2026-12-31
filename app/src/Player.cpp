@@ -37,6 +37,7 @@ void Player::setSource(std::shared_ptr<XvSource> source)
     m_first = 0;
     m_last = m_source ? m_source->info().frameCount - 1 : 0;
     m_wanted = -1;
+    m_readTime = m_renderTime = {};
     m_read.clear();
     m_ready.clear();
 }
@@ -180,11 +181,13 @@ void Player::readLoop()
         if (playing) {
             // The range may be left behind, then the video is played to its end
             const int64_t end = m_next <= m_last ? m_last : source->info().frameCount - 1;
-            if (m_dropping && m_clockRuns && source->info().engine != XvEngine::FFmpeg) // skipped without reading them
-                while (m_next < end && dueTime(m_loopTime + source->timeOf(m_next + 1) - m_startTime) < Clock::now()) {
+            if (m_dropping && m_clockRuns && source->info().engine != XvEngine::FFmpeg) { // skipped without reading them
+                const auto finished = Clock::now() + m_readTime + m_renderTime;
+                while (m_next < end && dueTime(m_loopTime + source->timeOf(m_next) - m_startTime) < finished) {
                     ++m_next;
                     ++m_dropped;
                 }
+            }
             job.frame = m_next;
             job.time = m_loopTime + source->timeOf(m_next) - m_startTime;
             if (m_next < end) {
@@ -201,9 +204,12 @@ void Player::readLoop()
             m_wanted = -1;
         }
         lock.unlock();
+        const auto start = Clock::now();
         job.picture = source->read(job.frame, job.error);
         job.frameCount = source->info().frameCount;
+        const auto time = Clock::now() - start;
         lock.lock();
+        m_readTime += (time - m_readTime) / 4;
         // While the slider is dragged, frames that are no longer wanted are shown nevertheless,
         // because otherwise nothing would move
         if (job.sourceId != m_sourceId || playing != m_playing || (playing && job.generation != m_generation))
@@ -224,16 +230,21 @@ QImage Player::draw(XvRenderer &renderer, const ShownFrame &frame, const XvProce
     if (v.pixels.isEmpty() || !frame.source.isValid())
         return {};
     QImage image(v.pixels, QImage::Format_RGB32);
-    const XvPicture &main = v.mode == ViewMode::Source ? frame.source : frame.result;
-    renderer.render(main, v.render, v.part, image.width(), image.height(), image.bits(), image.bytesPerLine());
+    if (v.mode == ViewMode::Source) {
+        renderer.render(frame.source, v.render, v.part, image.width(), image.height(), image.bits(), image.bytesPerLine());
+        return image;
+    }
+    const double kx = frame.result.width() / frame.area.width, ky = frame.result.height() / frame.area.height;
+    renderer.render(frame.result, v.render, {(v.part.x - frame.area.x) * kx, (v.part.y - frame.area.y) * ky, v.part.width * kx, v.part.height * ky},
+                    image.width(), image.height(), image.bits(), image.bytesPerLine());
     if (v.mode != ViewMode::Split)
         return image;
     // The source, cropped and scaled like the result, up to the dividing line
-    const double line = v.split * frame.result.width();
+    const double line = v.split * frame.whole.width();
     const int columns = std::clamp(int(std::lround((line - v.part.x) * image.width() / v.part.width)), 0, image.width());
     if (columns > 0) {
         const XvRect crop = settings.crop.isEmpty() ? XvRect{0, 0, frame.source.width(), frame.source.height()} : settings.crop;
-        const double sx = double(crop.width) / frame.result.width(), sy = double(crop.height) / frame.result.height();
+        const double sx = double(crop.width) / frame.whole.width(), sy = double(crop.height) / frame.whole.height();
         XvRenderer other;
         other.render(frame.source, v.render,
                      {crop.x + v.part.x * sx, crop.y + v.part.y * sy, v.part.width * sx * columns / image.width(), v.part.height * sy}, columns,
@@ -245,13 +256,13 @@ QImage Player::draw(XvRenderer &renderer, const ShownFrame &frame, const XvProce
 void Player::renderLoop()
 {
     XvRenderer renderer;
-    std::shared_ptr<const XvProcessor> doneBy; // the settings that `result` was made with
+    std::unique_ptr<const XvProcessor> small;  // for a preview
+    std::shared_ptr<const XvProcessor> doneBy; // the settings that `result` was made with; nullptr if it is not the whole result
     XvColorInfo doneTags;
     XvPicture result;
     int64_t doneFrame = -1;
     uint64_t doneSource = 0;
 
-    int skipped = 0;
     std::unique_lock lock(m_mutex);
     for (;;) {
         m_rendererWake.wait(lock, [&] {
@@ -266,15 +277,13 @@ void Player::renderLoop()
             m_read.pop_front();
             m_readerWake.notify_one();
             again = false;
-            // Converting takes longer than showing: leave out what is too late. A few are shown
-            // nevertheless, so that the picture never stands still.
-            if (playing && m_dropping && m_clockRuns && !m_current.last && skipped < 7
+            // Converting takes longer than showing: leave out what is too late. If nothing newer has been
+            // read yet, reading is what takes the time, and leaving out frames would not help.
+            if (playing && m_dropping && m_clockRuns && !m_current.last && !m_read.empty()
                 && dueTime(m_current.time) + std::chrono::milliseconds(15) < Clock::now()) {
-                ++skipped;
                 ++m_dropped;
                 continue;
             }
-            skipped = 0;
         }
         m_redraw = false;
         const Job job = m_current;
@@ -286,11 +295,24 @@ void Player::renderLoop()
         shown.frameCount = job.frameCount;
         shown.error = QString::fromStdString(job.error);
         lock.unlock();
+        const auto start = Clock::now();
 
         shown.source = job.picture;
         if (shown.source.isValid()) {
             shown.source.color = xvOverrideColor(shown.source.color, tags);
-            if (!again || processor != doneBy || !(tags == doneTags) || job.frame != doneFrame || job.sourceId != doneSource) {
+            const int width = shown.source.width(), height = shown.source.height();
+            std::optional<XvPreview> preview;
+            if (playing && shown.view.mode != ViewMode::Source && processor->isSlow(shown.source))
+                preview = xvPreviewOf(processor->settings(), width, height, shown.view.part, shown.view.pixels.width(), shown.view.pixels.height());
+            if (playing && shown.view.mode == ViewMode::Source) { // nobody sees the result
+                result = {};
+                doneBy = nullptr;
+            } else if (preview) {
+                if (!small || !(small->settings() == preview->settings))
+                    small = std::make_unique<const XvProcessor>(preview->settings);
+                result = small->process(shown.source);
+                doneBy = nullptr;
+            } else if (!again || processor != doneBy || !(tags == doneTags) || job.frame != doneFrame || job.sourceId != doneSource) {
                 result = processor->process(shown.source);
                 doneBy = processor;
                 doneTags = tags;
@@ -298,10 +320,16 @@ void Player::renderLoop()
                 doneSource = job.sourceId;
             }
             shown.result = result;
+            shown.whole = preview ? QSize(preview->wholeWidth, preview->wholeHeight) : QSize(result.width(), result.height());
+            shown.area = preview ? preview->area : XvRectF{0, 0, double(result.width()), double(result.height())};
+            shown.reduced = preview && preview->reduced;
             shown.image = draw(renderer, shown, processor->settings());
         }
+        const auto time = Clock::now() - start;
 
         lock.lock();
+        if (playing)
+            m_renderTime += (time - m_renderTime) / 4;
         if (job.sourceId != m_sourceId || playing != m_playing || (playing && job.generation != m_generation))
             continue;
         if (!playing)

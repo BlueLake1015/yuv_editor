@@ -19,11 +19,6 @@ struct XvRenderSettings {
     bool operator==(const XvRenderSettings &) const = default;
 };
 
-// Part of a picture in fractions of a pixel
-struct XvRectF {
-    double x = 0, y = 0, width = 0, height = 0;
-};
-
 // Draws pictures for an sRGB monitor.
 class XVPIXEL_API XvRenderer {
 public:

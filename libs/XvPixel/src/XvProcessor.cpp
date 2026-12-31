@@ -171,6 +171,66 @@ XvOutputDescription xvDescribeOutput(int width, int height, const XvColorInfo &c
     return d;
 }
 
+std::optional<XvPreview> xvPreviewOf(const XvProcessSettings &s, int sourceWidth, int sourceHeight, const XvRectF &visible, int width, int height)
+{
+    if (sourceWidth <= 0 || sourceHeight <= 0 || width <= 0 || height <= 0 || visible.width <= 0 || visible.height <= 0)
+        return {};
+    XvPreview p;
+    p.settings = s;
+    const XvRect crop = cropOf(s.crop, sourceWidth, sourceHeight);
+    p.wholeWidth = s.width > 0 ? s.width : crop.width;
+    p.wholeHeight = s.height > 0 ? s.height : crop.height;
+    const double zoom = std::max(width / visible.width, height / visible.height);
+    p.reduced = zoom < 0.999;
+    // Otherwise the samples would not be the same
+    if (!p.reduced && (p.wholeWidth != crop.width || p.wholeHeight != crop.height || s.rounding == XvRounding::ErrorDiffusion))
+        return {};
+
+    // The part of the source, with some more pixels for the filters
+    struct Part {
+        int first, size;      // in the source
+        double start, length; // in the whole result
+        int result;
+    };
+    const auto partOf = [&](double from, double length, int cropSize, int whole) {
+        const double scale = double(cropSize) / whole, more = p.reduced ? 4 * scale / zoom : 32;
+        const double low = std::clamp(from, 0.0, double(whole)) * scale - more, high = std::clamp(from + length, 0.0, double(whole)) * scale + more;
+        int first = std::clamp(int(std::floor(low)), 0, cropSize - 1), last = std::clamp(int(std::ceil(high)), first + 1, cropSize);
+        if (p.reduced) {
+            // Of some positions the one where the pixels are closest to those of the screen, because the picture would get blurred
+            const auto closest = [&](int at, int step, int end, double zero) {
+                int best = at;
+                double least = 1;
+                for (int i = 0, v = at; i < 24 && v != end + step; ++i, v += step) {
+                    const double pixels = (v / scale - zero) * zoom, off = std::fabs(pixels - std::round(pixels));
+                    if (off < least - 1e-9)
+                        least = off, best = v;
+                }
+                return best;
+            };
+            first = closest(first, -1, 0, from);
+            last = closest(last, 1, cropSize, first / scale);
+        } else {
+            // Chroma samples and the 8x8 pattern of dithering stay where they are, also with a quarter of the chroma columns
+            first = first / 32 * 32;
+        }
+        Part part{first, last - first, first / scale, (last - first) / scale, last - first};
+        if (p.reduced)
+            part.result = std::max(1, int(std::lround(part.length * zoom)));
+        return part;
+    };
+    const Part x = partOf(visible.x, visible.width, crop.width, p.wholeWidth), y = partOf(visible.y, visible.height, crop.height, p.wholeHeight);
+    if (double(x.result) * y.result > 0.75 * p.wholeWidth * p.wholeHeight)
+        return {};
+    p.settings.crop = {crop.x + x.first, crop.y + y.first, x.size, y.size};
+    p.settings.width = x.result;
+    p.settings.height = y.result;
+    if (x.result < x.size && y.result < y.size)
+        p.settings.filter = XvFilter::Area; // as XvRenderer does it with the whole result
+    p.area = {x.start, y.start, x.length, y.length};
+    return p;
+}
+
 // Everything that is the same for all pictures of a video
 struct XvProcessor::Plan {
     int width, height, depth, log2W, log2H;
@@ -380,6 +440,8 @@ void XvProcessor::Plan::convertColors(const XvPicture &source, XvPicture &result
         }
     });
 }
+
+bool XvProcessor::isSlow(const XvPicture &source) const { return source.isValid() && planFor(source)->out.colorConverted; }
 
 XvPicture XvProcessor::process(const XvPicture &source) const
 {

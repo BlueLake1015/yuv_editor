@@ -539,16 +539,24 @@ void MainWindow::showPixel(QPoint at, bool inside)
     m_pixel = at;
     m_pixelInside = inside;
     const ShownFrame &f = m_player->shown();
-    const XvPicture &p = m_canvas->mode() == ViewMode::Source ? f.source : f.result;
-    if (!inside || !p.isValid() || at.x() < 0 || at.y() < 0 || at.x() >= p.width() || at.y() >= p.height()) {
+    const bool source = m_canvas->mode() == ViewMode::Source;
+    const XvPicture &p = source ? f.source : f.result;
+    const QSize size = source ? QSize(p.width(), p.height()) : f.whole;
+    if (!inside || !p.isValid() || !QRect(QPoint(), size).contains(at)) {
         m_pixelText->clear();
         return;
     }
-    QString text = QStringLiteral("x %1  y %2     Y %3").arg(at.x()).arg(at.y()).arg(p.sample(0, at.x(), at.y()));
+    QString text = QStringLiteral("x %1  y %2     ").arg(at.x()).arg(at.y());
+    const std::optional<QPoint> s = source ? at : f.inResult(at.x(), at.y());
+    if (!s) {
+        m_pixelText->setText(text + tr("(values when paused)"));
+        return;
+    }
+    text += QStringLiteral("Y %1").arg(p.sample(0, s->x(), s->y()));
     if (p.hasChroma())
-        text += QStringLiteral("  U %1  V %2").arg(p.sample(1, at.x(), at.y())).arg(p.sample(2, at.x(), at.y()));
+        text += QStringLiteral("  U %1  V %2").arg(p.sample(1, s->x(), s->y())).arg(p.sample(2, s->x(), s->y()));
     if (p.hasAlpha())
-        text += QStringLiteral("  A %1").arg(p.sample(3, at.x(), at.y()));
+        text += QStringLiteral("  A %1").arg(p.sample(3, s->x(), s->y()));
     m_pixelText->setText(text + tr("     (%1 bit)").arg(p.depth()));
 }
 

@@ -221,14 +221,18 @@ void Canvas::drawValues(QPainter &p)
     const double size = effectiveZoom() / devicePixelRatioF();
     font.setPixelSize(std::clamp(int(size / 5), 9, 16));
     p.setFont(font);
+    const QSize all = source ? QSize(picture.width(), picture.height()) : m_frame.whole;
     const QPointF first = toPicture({0, 0}), last = toPicture(QPointF(width(), height()));
-    for (int y = std::max(0, int(first.y())); y <= std::min(picture.height() - 1, int(last.y())); ++y)
-        for (int x = std::max(0, int(first.x())); x <= std::min(picture.width() - 1, int(last.x())); ++x) {
-            QString text = QString::number(picture.sample(0, x, y));
+    for (int y = std::max(0, int(first.y())); y <= std::min(all.height() - 1, int(last.y())); ++y)
+        for (int x = std::max(0, int(first.x())); x <= std::min(all.width() - 1, int(last.x())); ++x) {
+            const std::optional<QPoint> at = source ? QPoint(x, y) : m_frame.inResult(x, y);
+            if (!at)
+                continue;
+            QString text = QString::number(picture.sample(0, at->x(), at->y()));
             if (picture.hasChroma())
-                text += QStringLiteral("\n%1\n%2").arg(picture.sample(1, x, y)).arg(picture.sample(2, x, y));
+                text += QStringLiteral("\n%1\n%2").arg(picture.sample(1, at->x(), at->y())).arg(picture.sample(2, at->x(), at->y()));
             const QRectF box(toWidget(QPointF(x, y)), QSizeF(size, size));
-            p.setPen(picture.sample(0, x, y) > picture.maxValue() / 2 ? Qt::black : Qt::white);
+            p.setPen(picture.sample(0, at->x(), at->y()) > picture.maxValue() / 2 ? Qt::black : Qt::white);
             p.drawText(box, Qt::AlignCenter, text);
         }
 }

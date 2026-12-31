@@ -7,6 +7,7 @@
 
 #include <memory>
 #include <mutex>
+#include <optional>
 
 namespace xv {
 
@@ -14,6 +15,11 @@ struct XvRect {
     int x = 0, y = 0, width = 0, height = 0;
     bool isEmpty() const { return width <= 0 || height <= 0; }
     bool operator==(const XvRect &) const = default;
+};
+
+// Part of a picture in fractions of a pixel
+struct XvRectF {
+    double x = 0, y = 0, width = 0, height = 0;
 };
 
 enum class XvFilter { Nearest, Bilinear, Bicubic, Lanczos, Area };
@@ -53,6 +59,19 @@ struct XvOutputDescription {
 
 XVPIXEL_API XvOutputDescription xvDescribeOutput(int width, int height, const XvColorInfo &color, const XvProcessSettings &settings);
 
+// Settings that only make what a window shows of the result, to play large pictures in time
+struct XvPreview {
+    XvProcessSettings settings;
+    XvRectF area;                       // what this result shows, in pixels of the whole one
+    int wholeWidth = 0, wholeHeight = 0;
+    bool reduced = false;               // made smaller; otherwise the samples are those of the whole result
+};
+
+// `visible` is the part of the whole result that is drawn with width x height pixels. Nothing is
+// returned if the whole result is hardly more work.
+XVPIXEL_API std::optional<XvPreview> xvPreviewOf(const XvProcessSettings &settings, int sourceWidth, int sourceHeight, const XvRectF &visible,
+                                                 int width, int height);
+
 // Applies settings to pictures. The same object can be used by several threads.
 class XVPIXEL_API XvProcessor {
 public:
@@ -61,6 +80,8 @@ public:
     const XvProcessSettings &settings() const { return m_settings; }
     // Without changes the result shares the samples of the source
     XvPicture process(const XvPicture &source) const;
+    // Needs much more time than changing the size or the format
+    bool isSlow(const XvPicture &source) const;
 
 private:
     struct Plan;

@@ -34,6 +34,29 @@ int numberIn(const XvPicture &p)
         number |= (p.sample(0, bit * 32 + 16, 16) > p.maxValue() / 2) << bit;
     return number;
 }
+
+// 50 frames per second, but reading one takes as long as two
+class SlowSource final : public XvSource {
+public:
+    explicit SlowSource(XvEngine engine)
+    {
+        m_info.engine = engine;
+        m_info.width = 64;
+        m_info.height = 64;
+        m_info.format = xvFindFormat("yuv420p");
+        m_info.frameRate = {50, 1};
+        m_info.frameCount = 1000;
+    }
+    XvPicture read(int64_t, std::string &) override
+    {
+        QThread::msleep(40);
+        XvPicture p(64, 64, 8, 1, 1, true, false);
+        for (int c = 0; c < 3; ++c)
+            p.fill(c, 128);
+        return p;
+    }
+    std::unique_ptr<XvSource> clone(std::string &) const override { return std::make_unique<SlowSource>(m_info.engine); }
+};
 } // namespace
 
 class TestUi : public QObject {
@@ -219,6 +242,80 @@ private slots:
             disconnect(connection);
             QVERIFY2(right && frames.size() == 15 && frames.front() == 0 && frames.back() == 14 && std::is_sorted(frames.begin(), frames.end()), format);
         }
+    }
+
+    // A slow file: as many frames as possible are shown, 25 per second here, and not only a few
+    void playingSlow()
+    {
+        for (const XvEngine engine : {XvEngine::Raw, XvEngine::FFmpeg}) {
+            Player player;
+            player.setSource(std::make_shared<SlowSource>(engine));
+            player.setView({ViewMode::Result, 0.5, {0, 0, 64, 64}, {64, 64}, {}});
+            std::vector<int> frames;
+            connect(&player, &Player::frameShown, &player, [&] { frames.push_back(int(player.shown().frame)); });
+            player.play();
+            QVERIFY(QTest::qWaitFor([&] { return !frames.empty(); }, 3000));
+            QTest::qWait(1500);
+            const size_t count = frames.size();
+            const int last = frames.back();
+            player.pause();
+            QVERIFY(std::is_sorted(frames.begin(), frames.end()));
+            QVERIFY2(count >= 20, qPrintable(QString::number(count)));
+            if (engine == XvEngine::Raw) // stays in time by not reading every frame; a decoder has to
+                QVERIFY2(last >= 60, qPrintable(QString::number(last)));
+        }
+    }
+
+    // HDR to SDR: while playing only for what the window shows, afterwards completely
+    void playingHdr()
+    {
+        MainWindow w;
+        w.show();
+        QVERIFY(w.openMedia(clip("hdr10.mkv")) && waitFor(w, 0));
+        w.player()->setLoop(true);
+        choose(child<QComboBox>(w.panel(), QStringLiteral("Colour, SDR and HDR"), 0), QStringLiteral("SDR  BT.709"));
+        const auto shown = [&]() -> const ShownFrame & { return w.player()->shown(); };
+        const auto complete = [&] { return !shown().reduced && shown().result.width() == 320 && shown().whole == QSize(320, 192) && shown().area.width == 320; };
+        const auto isSdr = [&] { return shown().result.isValid() && shown().result.color.transfer == XvTransfer::BT709; };
+        QVERIFY(QTest::qWaitFor([&] { return isSdr() && complete(); }, 3000));
+
+        w.canvas()->setZoom(0.5);
+        w.player()->play();
+        QVERIFY(QTest::qWaitFor([&] { return shown().reduced; }, 5000));
+        QVERIFY(isSdr() && shown().result.width() == 160 && shown().whole == QSize(320, 192) && !shown().inResult(10, 10));
+        QCOMPARE(shown().image.size(), QSize(160, 96));
+        w.player()->pause();
+        QVERIFY(QTest::qWaitFor(complete, 5000));
+        QCOMPARE(numberIn(shown().result), int(shown().frame));
+
+        // Enlarged: a part, but with the same values
+        w.canvas()->setZoom(16);
+        w.player()->play();
+        QVERIFY(QTest::qWaitFor([&] { return shown().area.width < 320 && shown().result.isValid(); }, 5000));
+        w.player()->pause();
+        const ShownFrame part = shown();
+        QVERIFY(!part.reduced && part.area.width < 320 && part.whole == QSize(320, 192));
+        QVERIFY(QTest::qWaitFor(complete, 5000));
+        QCOMPARE(shown().frame, part.frame);
+        const XvRectF &v = part.view.part;
+        for (int y = int(v.y); y < int(v.y + v.height); ++y)
+            for (int x = int(v.x); x < int(v.x + v.width); ++x) {
+                const auto at = part.inResult(x, y);
+                QVERIFY(at);
+                for (int c = 0; c < 3; ++c)
+                    QCOMPARE(part.result.sample(c, at->x(), at->y()), shown().result.sample(c, x, y));
+            }
+
+        // The result is not needed while only the source is shown, but it is there afterwards
+        w.canvas()->setZoom(0);
+        action(w, QStringLiteral("Source"))->trigger();
+        w.player()->play();
+        QVERIFY(QTest::qWaitFor([&] { return !shown().result.isValid() && !shown().image.isNull(); }, 5000));
+        action(w, QStringLiteral("Split"))->trigger();
+        QVERIFY(QTest::qWaitFor([&] { return isSdr() && shown().view.mode == ViewMode::Split; }, 5000));
+        action(w, QStringLiteral("Source"))->trigger();
+        w.player()->pause();
+        QVERIFY(QTest::qWaitFor([&] { return isSdr() && complete(); }, 5000));
     }
 
     void editing()
